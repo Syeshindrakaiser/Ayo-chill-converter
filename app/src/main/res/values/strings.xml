@@ -1,0 +1,79 @@
+<resources>
+    <string name="app_name">Yo Hydrogen</string>
+    <string name="brand_wordmark">YO HYDROGEN</string>
+    <string name="brand_tagline">OFFLINE DOCUMENT CONVERTER</string>
+    <string name="offline_badge_title">OFFLINE</string>
+    <string name="offline_badge_detail">Local processing · No cloud uploads</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_convert">Convert</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Home -->
+    <string name="home_title">Your documents.\nOne simple workspace.</string>
+    <string name="home_subtitle">Convert documents and images directly on your phone without uploading a single byte.</string>
+    <string name="home_cta_convert">Choose files to convert</string>
+    <string name="home_cta_merge">Merge images to PDF</string>
+    <string name="home_stat_converted">Converted</string>
+    <string name="home_stat_pages">Outputs</string>
+    <string name="home_stat_offline">Cloud Sent</string>
+    <string name="home_section_formats">SUPPORTED FORMATS</string>
+    <string name="home_section_recent">RECENT ACTIVITY</string>
+    <string name="home_view_all">View all</string>
+    <string name="home_no_recent">No conversions yet. Pick a file to get started.</string>
+    <string name="home_desktop_note">Android runs native on-device engines (PdfRenderer, PdfDocument, ImageDecoder, and OOXML). Legacy .xls, scanned OCR, and PDF-to-DOCX stay desktop-only with LibreOffice.</string>
+
+    <!-- Convert -->
+    <string name="convert_title">Convert files</string>
+    <string name="convert_subtitle">Select one or more files. Your originals are never altered or overwritten.</string>
+    <string name="convert_drop_title">Choose files from device</string>
+    <string name="convert_drop_subtitle">PDF · DOCX · XLSX · PPTX · TXT · CSV · JPG · PNG · WEBP</string>
+    <string name="convert_browse_files">Browse files</string>
+    <string name="convert_add_more">Add more</string>
+    <string name="convert_clear_queue">Clear queue</string>
+    <string name="convert_pick_photos">Pick images</string>
+    <string name="convert_merge_toggle">Merge selected images into one PDF</string>
+    <string name="convert_output_format">OUTPUT FORMAT</string>
+    <string name="convert_output_folder">SAVE LOCATION</string>
+    <string name="convert_folder_change">Change</string>
+    <string name="convert_action_start">Convert now</string>
+    <string name="convert_action_converting">Converting locally…</string>
+    <string name="convert_status_ready">Ready when you are.</string>
+    <string name="convert_action_open">Open</string>
+    <string name="convert_action_share">Share</string>
+    <string name="convert_action_done_another">Convert more</string>
+    <string name="convert_batch_summary">Queued files (%1$d)</string>
+    <string name="convert_unsupported_file">Not supported on Android yet</string>
+
+    <!-- History -->
+    <string name="history_title">Conversion history</string>
+    <string name="history_subtitle">Persistent local log stored only on this device.</string>
+    <string name="history_search_hint">Search filename or format…</string>
+    <string name="history_filter_all">All</string>
+    <string name="history_filter_done">Completed</string>
+    <string name="history_filter_failed">Failed</string>
+    <string name="history_empty_title">No conversion records yet</string>
+    <string name="history_empty_subtitle">Every file you convert locally will appear here with quick Open and Share actions.</string>
+    <string name="history_clear_all">Clear</string>
+    <string name="history_clear_confirm_title">Clear conversion history?</string>
+    <string name="history_clear_confirm_body">This removes history entries inside the app. Your converted files in storage will stay untouched.</string>
+    <string name="history_action_cancel">Cancel</string>
+    <string name="history_action_delete">Delete</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Output preferences and on-device engine diagnostics.</string>
+    <string name="settings_section_output">OUTPUT DEFAULTS</string>
+    <string name="settings_folder_label">Default save folder</string>
+    <string name="settings_folder_default">Downloads/YO HYDROGEN</string>
+    <string name="settings_folder_reset">Reset to Downloads</string>
+    <string name="settings_pdf_scale_label">PDF render resolution</string>
+    <string name="settings_page_size_label">Document PDF page size</string>
+    <string name="settings_image_quality_label">JPEG / WEBP quality</string>
+    <string name="settings_section_engines">LOCAL CONVERSION ENGINES</string>
+    <string name="settings_section_privacy">PRIVACY &amp; SAFETY</string>
+    <string name="settings_privacy_body">This app does not declare internet permission. Files are decoded, transformed, and written entirely in memory and local storage on your device. Existing files are never overwritten.</string>
+    <string name="settings_section_about">SUPPORTED MATRIX</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Yo Hydrogen",
+  "description": "Offline document and image converter with local conversion history, batch queue, and zero cloud uploads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

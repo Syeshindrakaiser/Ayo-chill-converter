@@ -1,0 +1,357 @@
+package com.example
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.MainViewModel
+import com.example.ui.components.HydrogenBrandMark
+import com.example.ui.screens.ConvertScreen
+import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.YoHydrogenTheme
+
+object Routes {
+    const val HOME = "home"
+    const val CONVERT = "convert"
+    const val HISTORY = "history"
+    const val SETTINGS = "settings"
+}
+
+private data class NavDestinationItem(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+private val navDestinations = listOf(
+    NavDestinationItem(Routes.HOME, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+    NavDestinationItem(Routes.CONVERT, R.string.nav_convert, Icons.Filled.SwapHoriz, Icons.Outlined.SwapHoriz, "nav_convert"),
+    NavDestinationItem(Routes.HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
+    NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+)
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val sharedUri = extractSharedUri(intent)
+
+        setContent {
+            YoHydrogenTheme {
+                YoHydrogenApp(
+                    viewModel = viewModel,
+                    initialSharedUri = sharedUri
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        extractSharedUri(intent)?.let { uri ->
+            viewModel.addUris(listOf(uri))
+        }
+    }
+
+    private fun extractSharedUri(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+    }
+}
+
+@Composable
+fun YoHydrogenApp(
+    viewModel: MainViewModel,
+    initialSharedUri: Uri? = null
+) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val convertState by viewModel.convertState.collectAsStateWithLifecycle()
+    val options by viewModel.options.collectAsStateWithLifecycle()
+    val allHistory by viewModel.allHistory.collectAsStateWithLifecycle()
+    val filteredHistory by viewModel.filteredHistory.collectAsStateWithLifecycle()
+    val historyQuery by viewModel.historyQuery.collectAsStateWithLifecycle()
+    val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+
+    val locationLabel = remember(options) { viewModel.currentLocationLabel() }
+
+    fun navigateTo(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val openFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addUris(uris)
+            navigateTo(Routes.CONVERT)
+        }
+    }
+
+    val pickImagesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addUris(uris, defaultMergeImages = uris.size >= 2)
+            navigateTo(Routes.CONVERT)
+        }
+    }
+
+    val pickFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.setCustomFolderUri(treeUri)
+        }
+    }
+
+    LaunchedEffect(initialSharedUri) {
+        if (initialSharedUri != null) {
+            viewModel.addUris(listOf(initialSharedUri))
+            navigateTo(Routes.CONVERT)
+        }
+    }
+
+    LaunchedEffect(toastMessage) {
+        val msg = toastMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeToast()
+        }
+    }
+
+    val supportedMimeFilters = remember {
+        arrayOf(
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "text/plain",
+            "text/csv",
+            "text/comma-separated-values",
+            "image/*"
+        )
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 700.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp
+                    ) {
+                        navDestinations.forEach { dest ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateTo(dest.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                modifier = Modifier.testTag(dest.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        header = {
+                            HydrogenBrandMark(
+                                size = 28.dp,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)
+                            )
+                        },
+                        modifier = Modifier.fillMaxHeight()
+                    ) {
+                        Spacer(modifier = Modifier.weight(0.1f))
+                        navDestinations.forEach { dest ->
+                            val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTo(dest.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                modifier = Modifier.testTag(dest.testTag)
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = Routes.HOME,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    composable(Routes.HOME) {
+                        HomeScreen(
+                            history = allHistory,
+                            onStartConvert = { navigateTo(Routes.CONVERT) },
+                            onMergeImages = {
+                                pickImagesLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onViewHistory = { navigateTo(Routes.HISTORY) },
+                            onOpenRecord = { rec ->
+                                rec.outputUris.firstOrNull()?.let { u ->
+                                    viewModel.openFile(Uri.parse(u), rec.primaryMimeType)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(Routes.CONVERT) {
+                        ConvertScreen(
+                            uiState = convertState,
+                            outputLocationLabel = locationLabel,
+                            onBrowseFiles = { openFilesLauncher.launch(supportedMimeFilters) },
+                            onPickImages = {
+                                pickImagesLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onChangeFolder = { pickFolderLauncher.launch(null) },
+                            onRemoveFile = viewModel::removeQueuedFile,
+                            onClearQueue = viewModel::clearQueue,
+                            onSelectTarget = viewModel::selectTarget,
+                            onToggleMergeImages = viewModel::setMergeImages,
+                            onStartConversion = viewModel::startConversion,
+                            onConvertMore = viewModel::resetResultState,
+                            onOpenOutput = { ref -> viewModel.openFile(ref.uri, ref.mimeType) },
+                            onShareOutput = { ref -> viewModel.shareFile(ref.uri, ref.mimeType, ref.fileName) }
+                        )
+                    }
+
+                    composable(Routes.HISTORY) {
+                        HistoryScreen(
+                            records = filteredHistory,
+                            totalRecordCount = allHistory.size,
+                            query = historyQuery,
+                            filter = historyFilter,
+                            onQueryChange = viewModel::setHistoryQuery,
+                            onFilterChange = viewModel::setHistoryFilter,
+                            onOpenRecord = { rec ->
+                                rec.outputUris.firstOrNull()?.let { u ->
+                                    viewModel.openFile(Uri.parse(u), rec.primaryMimeType)
+                                }
+                            },
+                            onShareRecord = { rec ->
+                                val uriStr = rec.outputUris.firstOrNull() ?: return@HistoryScreen
+                                val name = rec.outputNames.firstOrNull() ?: rec.sourceName
+                                viewModel.shareFile(Uri.parse(uriStr), rec.primaryMimeType, name)
+                            },
+                            onDeleteRecord = viewModel::deleteHistoryItem,
+                            onClearAll = viewModel::clearHistory
+                        )
+                    }
+
+                    composable(Routes.SETTINGS) {
+                        SettingsScreen(
+                            options = options,
+                            outputLocationLabel = locationLabel,
+                            onPickFolder = { pickFolderLauncher.launch(null) },
+                            onResetFolder = { viewModel.setCustomFolderUri(null) },
+                            onSelectPdfScale = viewModel::setPdfRenderScale,
+                            onSelectPageSize = viewModel::setPdfPageSize,
+                            onChangeImageQuality = viewModel::setImageQuality
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

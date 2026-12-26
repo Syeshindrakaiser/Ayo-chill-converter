@@ -1,0 +1,380 @@
+package com.example.converter
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
+
+/**
+ * Orchestrates all offline document and image conversions on Dispatchers.IO.
+ * Never alters or overwrites source files or existing outputs.
+ */
+class ConversionEngine(private val context: Context) {
+
+    private val storage = OutputStorage(context)
+
+    suspend fun inspectUri(uri: Uri): QueuedFile = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        var displayName = "document"
+        var sizeBytes = -1L
+
+        runCatching {
+            resolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+
+        val mime = resolver.getType(uri)
+        var ext = FileFormatUtils.extensionOf(displayName)
+        if (ext.isEmpty()) {
+            ext = FileFormatUtils.extensionFromMime(mime)
+            if (ext.isNotEmpty() && !displayName.contains('.')) {
+                displayName = "$displayName.$ext"
+            }
+        }
+        val category = ConversionMatrix.categoryForExtension(ext)
+        val targets = ConversionMatrix.supportedOutputsFor(ext)
+        val pageCount = if (category == FileCategory.PDF) {
+            PdfRendererEngine.readPdfPageCount(resolver, uri)
+        } else null
+
+        QueuedFile(
+            id = UUID.randomUUID().toString(),
+            uri = uri,
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+            mimeType = mime,
+            extension = ext,
+            category = category,
+            supportedTargets = targets,
+            pdfPageCount = pageCount
+        )
+    }
+
+    suspend fun convertSingle(
+        file: QueuedFile,
+        target: OutputFormat,
+        options: ConversionOptions,
+        onStep: (stepLabel: String, fraction: Float) -> Unit
+    ): ConversionOutcome = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        val resolver = context.contentResolver
+        val location = storage.locationLabel(options.customTreeUri, options.customFolderLabel)
+        val outputs = mutableListOf<OutputFileRef>()
+
+        when {
+            file.category == FileCategory.PDF && (target == OutputFormat.PNG || target == OutputFormat.JPG) -> {
+                val total = file.pdfPageCount ?: 1
+                PdfRendererEngine.renderPdfPages(
+                    resolver = resolver,
+                    uri = file.uri,
+                    outputFormat = target,
+                    scaleFactor = options.pdfRenderScale.factor,
+                    jpegQuality = options.imageQuality
+                ) { pageIdx, totalPages, bytes ->
+                    onStep("Rendering page $pageIdx of $totalPages", pageIdx.toFloat() / totalPages.coerceAtLeast(1))
+                    val stem = if (totalPages == 1) file.baseName else "${file.baseName}_page$pageIdx"
+                    val ref = storage.writeUniqueFile(
+                        stem = stem,
+                        ext = target.ext,
+                        mimeType = target.mimeType,
+                        customTreeUri = options.customTreeUri
+                    ) { stream ->
+                        stream.write(bytes)
+                    }
+                    outputs.add(ref)
+                }
+                if (outputs.isEmpty() && total > 0) {
+                    throw IOException("PDF conversion produced no image files.")
+                }
+            }
+
+            file.category == FileCategory.IMAGE -> {
+                onStep("Decoding & converting image…", 0.4f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = target.ext,
+                    mimeType = target.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    ImageEngine.convertImage(resolver, file.uri, target, options.imageQuality, stream)
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.DOCX && target == OutputFormat.TXT -> {
+                onStep("Extracting paragraphs & tables…", 0.45f)
+                val text = resolver.openInputStream(file.uri)?.use { OoxmlEngine.docxToText(it) }
+                    ?: throw IOException("Unable to read DOCX file.")
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.TXT.ext,
+                    mimeType = OutputFormat.TXT.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    stream.write(text.toByteArray(Charsets.UTF_8))
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.DOCX && target == OutputFormat.PDF -> {
+                onStep("Parsing DOCX layout…", 0.3f)
+                val blocks = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readDocxBlocks(it) }
+                    ?: throw IOException("Unable to read DOCX file.")
+                onStep("Rendering PDF pages…", 0.7f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.PDF.ext,
+                    mimeType = OutputFormat.PDF.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    PdfRendererEngine.docxBlocksToPdf(blocks, file.displayName, options.pdfPageSize, stream)
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.TXT && target == OutputFormat.PDF -> {
+                onStep("Decoding Unicode text…", 0.3f)
+                val raw = resolver.openInputStream(file.uri)?.use { it.readBytes() }
+                    ?: throw IOException("Unable to read text file.")
+                val decoded = TextDecoderAndCsv.decodeBytes(raw)
+                onStep("Laying out PDF pages…", 0.7f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.PDF.ext,
+                    mimeType = OutputFormat.PDF.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    PdfRendererEngine.textToPdf(decoded, file.displayName, options.pdfPageSize, stream)
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.TXT && target == OutputFormat.DOCX -> {
+                onStep("Decoding text & building DOCX…", 0.5f)
+                val raw = resolver.openInputStream(file.uri)?.use { it.readBytes() }
+                    ?: throw IOException("Unable to read text file.")
+                val decoded = TextDecoderAndCsv.decodeBytes(raw)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.DOCX.ext,
+                    mimeType = OutputFormat.DOCX.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    OoxmlEngine.textToDocx(decoded, stream)
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.CSV && target == OutputFormat.XLSX -> {
+                onStep("Parsing CSV rows…", 0.35f)
+                val raw = resolver.openInputStream(file.uri)?.use { it.readBytes() }
+                    ?: throw IOException("Unable to read CSV file.")
+                val rows = TextDecoderAndCsv.parseCsv(TextDecoderAndCsv.decodeBytes(raw))
+                onStep("Writing XLSX preserving text values…", 0.75f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.XLSX.ext,
+                    mimeType = OutputFormat.XLSX.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    OoxmlEngine.csvToXlsx(rows, file.baseName, stream)
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.CSV && target == OutputFormat.PDF -> {
+                onStep("Parsing CSV table…", 0.35f)
+                val raw = resolver.openInputStream(file.uri)?.use { it.readBytes() }
+                    ?: throw IOException("Unable to read CSV file.")
+                val rows = TextDecoderAndCsv.parseCsv(TextDecoderAndCsv.decodeBytes(raw))
+                onStep("Rendering table PDF…", 0.75f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.PDF.ext,
+                    mimeType = OutputFormat.PDF.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    PdfRendererEngine.sheetsToPdf(
+                        sheets = listOf(SpreadsheetSheet(file.baseName, rows)),
+                        title = file.displayName,
+                        pageSize = options.pdfPageSize,
+                        output = stream
+                    )
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.CSV && target == OutputFormat.TXT -> {
+                onStep("Exporting tab-separated text…", 0.5f)
+                val raw = resolver.openInputStream(file.uri)?.use { it.readBytes() }
+                    ?: throw IOException("Unable to read CSV file.")
+                val rows = TextDecoderAndCsv.parseCsv(TextDecoderAndCsv.decodeBytes(raw))
+                val txt = rows.joinToString("\n") { it.joinToString("\t") }
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.TXT.ext,
+                    mimeType = OutputFormat.TXT.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    stream.write(txt.toByteArray(Charsets.UTF_8))
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.XLSX && target == OutputFormat.CSV -> {
+                onStep("Reading XLSX sheets…", 0.35f)
+                val sheets = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readXlsxSheets(it) }
+                    ?: throw IOException("Unable to read XLSX file.")
+                sheets.forEachIndexed { idx, sheet ->
+                    onStep("Exporting sheet ${idx + 1} of ${sheets.size} (${sheet.name})", (idx + 1f) / sheets.size)
+                    val stem = if (sheets.size == 1) file.baseName else "${file.baseName}_${sheet.name}"
+                    val bytes = TextDecoderAndCsv.writeCsvBytes(sheet.rows)
+                    val ref = storage.writeUniqueFile(
+                        stem = stem,
+                        ext = OutputFormat.CSV.ext,
+                        mimeType = OutputFormat.CSV.mimeType,
+                        customTreeUri = options.customTreeUri
+                    ) { stream ->
+                        stream.write(bytes)
+                    }
+                    outputs.add(ref)
+                }
+            }
+
+            file.category == FileCategory.XLSX && target == OutputFormat.TXT -> {
+                onStep("Reading XLSX sheets…", 0.45f)
+                val sheets = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readXlsxSheets(it) }
+                    ?: throw IOException("Unable to read XLSX file.")
+                val text = sheets.joinToString("\n\n") { sheet ->
+                    val header = if (sheets.size > 1) "=== ${sheet.name} ===\n" else ""
+                    header + sheet.rows.joinToString("\n") { it.joinToString("\t") }
+                }
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.TXT.ext,
+                    mimeType = OutputFormat.TXT.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    stream.write(text.toByteArray(Charsets.UTF_8))
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.XLSX && target == OutputFormat.PDF -> {
+                onStep("Reading XLSX workbook…", 0.35f)
+                val sheets = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readXlsxSheets(it) }
+                    ?: throw IOException("Unable to read XLSX file.")
+                onStep("Rendering workbook PDF…", 0.75f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.PDF.ext,
+                    mimeType = OutputFormat.PDF.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    PdfRendererEngine.sheetsToPdf(sheets, file.displayName, options.pdfPageSize, stream)
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.PPTX && target == OutputFormat.TXT -> {
+                onStep("Extracting slide text…", 0.45f)
+                val slides = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readPptxSlides(it) }
+                    ?: throw IOException("Unable to read PPTX file.")
+                val text = slides.joinToString("\n\n") { s ->
+                    buildString {
+                        append("--- Slide ").append(s.number).append(": ").append(s.title).append(" ---")
+                        if (s.lines.isNotEmpty()) {
+                            append('\n')
+                            append(s.lines.joinToString("\n"))
+                        }
+                    }
+                }
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.TXT.ext,
+                    mimeType = OutputFormat.TXT.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    stream.write(text.toByteArray(Charsets.UTF_8))
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.PPTX && target == OutputFormat.PDF -> {
+                onStep("Reading presentation slides…", 0.35f)
+                val slides = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readPptxSlides(it) }
+                    ?: throw IOException("Unable to read PPTX file.")
+                onStep("Rendering slide summary PDF…", 0.75f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.PDF.ext,
+                    mimeType = OutputFormat.PDF.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    PdfRendererEngine.slidesToPdf(slides, file.displayName, stream)
+                }
+                outputs.add(ref)
+            }
+
+            else -> throw UnsupportedOperationException(
+                "${file.extension.uppercase()} to ${target.label} is not supported on Android yet."
+            )
+        }
+
+        val totalOutSize = outputs.filter { it.sizeBytes >= 0 }.sumOf { it.sizeBytes }
+        ConversionOutcome(
+            sourceName = file.displayName,
+            sourceExt = file.extension.uppercase(),
+            targetFormat = target,
+            outputs = outputs,
+            inputSizeBytes = file.sizeBytes,
+            outputSizeBytes = if (outputs.any { it.sizeBytes >= 0 }) totalOutSize else -1L,
+            durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+            locationLabel = location
+        )
+    }
+
+    suspend fun mergeImagesToPdf(
+        files: List<QueuedFile>,
+        options: ConversionOptions,
+        onStep: (stepLabel: String, fraction: Float) -> Unit
+    ): ConversionOutcome = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        val stem = if (files.size == 1) files.first().baseName else "${files.first().baseName}_merged"
+        val location = storage.locationLabel(options.customTreeUri, options.customFolderLabel)
+        val ref = storage.writeUniqueFile(
+            stem = stem,
+            ext = OutputFormat.PDF.ext,
+            mimeType = OutputFormat.PDF.mimeType,
+            customTreeUri = options.customTreeUri
+        ) { stream ->
+            ImageEngine.mergeImagesToPdf(context.contentResolver, files.map { it.uri }, stream) { idx, total ->
+                onStep("Adding image $idx of $total", idx.toFloat() / total.coerceAtLeast(1))
+            }
+        }
+        val inputTotal = files.filter { it.sizeBytes >= 0 }.sumOf { it.sizeBytes }
+        ConversionOutcome(
+            sourceName = "${files.size} images merged",
+            sourceExt = "IMG",
+            targetFormat = OutputFormat.PDF,
+            outputs = listOf(ref),
+            inputSizeBytes = if (files.any { it.sizeBytes >= 0 }) inputTotal else -1L,
+            outputSizeBytes = ref.sizeBytes,
+            durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+            locationLabel = location
+        )
+    }
+}
