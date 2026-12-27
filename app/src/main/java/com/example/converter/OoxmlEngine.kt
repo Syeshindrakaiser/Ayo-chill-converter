@@ -270,6 +270,10 @@ object OoxmlEngine {
             append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
             append("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>""")
             for (line in lines) {
+                if (line == "\u000C") {
+                    append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>")
+                    continue
+                }
                 val safeLine = TextDecoderAndCsv.stripIllegalXmlChars(line)
                 if (safeLine.isEmpty()) {
                     append("<w:p/>")

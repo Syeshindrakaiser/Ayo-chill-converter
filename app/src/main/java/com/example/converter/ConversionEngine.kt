@@ -19,6 +19,21 @@ class ConversionEngine(private val context: Context) {
 
     private val storage = OutputStorage(context)
 
+    /** Joins wrapped PDF lines back into paragraphs. A short line ends a paragraph. */
+    private fun reflow(page: String): String {
+        val lines = page.trimEnd().lines().map { it.trimEnd() }
+        val widest = lines.maxOfOrNull { it.length } ?: 0
+        return buildString {
+            lines.forEachIndexed { i, line ->
+                append(line)
+                if (i < lines.lastIndex) {
+                    val wrapped = line.length > widest * 0.8 && lines[i + 1].isNotBlank()
+                    append(if (wrapped) ' ' else '\n')
+                }
+            }
+        }
+    }
+
     suspend fun inspectUri(uri: Uri): QueuedFile = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var displayName = "document"
@@ -108,7 +123,15 @@ class ConversionEngine(private val context: Context) {
                 onStep("Extracting PDF text…", 0.4f)
                 PDFBoxResourceLoader.init(context.applicationContext)
                 val text = resolver.openInputStream(file.uri)?.use { input ->
-                    PDDocument.load(input).use { PDFTextStripper().getText(it) }
+                    PDDocument.load(input).use { doc ->
+                        val stripper = PDFTextStripper()
+                        val pageBreak = if (target == OutputFormat.DOCX) "\n\u000C\n" else "\n\n"
+                        (1..doc.numberOfPages).joinToString(pageBreak) { n ->
+                            stripper.startPage = n
+                            stripper.endPage = n
+                            reflow(stripper.getText(doc))
+                        }
+                    }
                 } ?: throw IOException("Unable to read PDF file.")
                 if (text.isBlank()) {
                     throw IOException("No text found. This looks like a scanned PDF, which needs OCR.")
