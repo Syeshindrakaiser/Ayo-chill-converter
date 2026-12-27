@@ -43,6 +43,10 @@ fun WebBox(modifier: Modifier, script: Boolean, load: WebView.() -> Unit) {
             settings.displayZoomControls = false
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
+            // Keep the document's own text sizes, or wide lines get cut off
+            settings.textZoom = 100
+            settings.minimumFontSize = 1
+            settings.minimumLogicalFontSize = 1
             load()
         } },
         onRelease = { it.destroy() },

@@ -282,7 +282,7 @@ function onScreenChange(fn) {
 
 // Print view: shrink each Word page to the screen width. Auto margins never clip the left edge.
 function fitPages(out) {
-  el('style', '', document.head).textContent = '.docx-wrapper{background:#e8e8e8!important;padding:8px!important;align-items:flex-start!important}.docx-wrapper>section.docx{margin:0 auto 8px!important;flex-shrink:0}';
+  el('style', '', document.head).textContent = 'html{-webkit-text-size-adjust:none;text-size-adjust:none}.docx-wrapper{background:#e8e8e8!important;padding:8px!important;align-items:flex-start!important}.docx-wrapper>section.docx{margin:0 auto 8px!important;flex-shrink:0}';
   const fit = () => { for (const p of out.querySelectorAll('section.docx')) { p.style.zoom = 1; p.style.zoom = Math.min(1, (document.documentElement.clientWidth - 16) / p.offsetWidth); } };
   fit(); onScreenChange(fit);
 }
