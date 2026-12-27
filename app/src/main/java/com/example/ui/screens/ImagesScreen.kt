@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import android.app.ActivityManager
+import android.content.ContentValues
 import android.content.Context
+import android.provider.MediaStore
 import android.graphics.*
 import android.net.Uri
 import android.os.Build
@@ -27,12 +29,28 @@ private fun load(c: Context, u: Uri): Bitmap =
     else c.contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it) }
         ?: error("Cannot read image")
 
-private fun save(c: Context, tree: String?, stem: String, ext: String, write: (java.io.OutputStream) -> Unit) =
-    OutputStorage(c).writeUniqueFile(
-        stem = stem, ext = ext,
-        mimeType = if (ext == "png") "image/png" else "image/jpeg",
-        customTreeUri = tree
-    ) { write(it) }.fileName
+private fun save(c: Context, tree: String?, stem: String, ext: String, write: (java.io.OutputStream) -> Unit): String {
+    val type = if (ext == "png") "image/png" else "image/jpeg"
+    if (Build.VERSION.SDK_INT < 29)
+        return OutputStorage(c).writeUniqueFile(stem = stem, ext = ext, mimeType = type, customTreeUri = tree) { write(it) }.fileName
+    val name = "${stem}_${System.currentTimeMillis()}.$ext"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+        put(MediaStore.Images.Media.MIME_TYPE, type)
+        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/YO HYDROGEN")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val resolver = c.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("Cannot save to Gallery")
+    try {
+        resolver.openOutputStream(uri)!!.use { write(it) }
+    } catch (e: Throwable) {
+        resolver.delete(uri, null, null)
+        throw e
+    }
+    resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+    return "$name to Gallery (Pictures/YO HYDROGEN)"
+}
 
 private fun combine(c: Context, uris: List<Uri>, side: Boolean, tree: String?): String {
     require(uris.size >= 2) { "Pick 2 or more images" }

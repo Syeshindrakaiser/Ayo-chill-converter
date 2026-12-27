@@ -154,7 +154,11 @@ async function slides(zip, out) {
       const rel = blip && layer.rels[blip.getAttribute('r:embed')], f = rel && zip.file(rel.path);
       if (!f) return;
       const type = rel.path.endsWith('svg') ? 'svg+xml' : rel.path.split('.').pop();
-      el('img', 'width:100%;height:100%;object-fit:cover', box).src = `data:image/${type};base64,` + await f.async('base64');
+      const crop = one(box.shape, 'a:srcRect'), part = a => num(crop, a) / 1e5;
+      const fw = 1 - part('l') - part('r') || 1, fh = 1 - part('t') - part('b') || 1;
+      if (one(box.shape, 'a:xfrm') && one(box.shape, 'a:xfrm').getAttribute('flipH') === '1') box.style.transform += ' scaleX(-1)';
+      box.style.overflow = 'hidden';
+      el('img', `position:absolute;width:${100 / fw}%;height:${100 / fh}%;left:${-100 * part('l') / fw}%;top:${-100 * part('t') / fh}%`, box).src = `data:image/${type};base64,` + await f.async('base64');
     }
     async function walk(layer, tree, parent) {
       for (const s of tree ? tree.children : []) {
@@ -183,6 +187,7 @@ async function slides(zip, out) {
         if (solid(line)) box.style.border = `1pt solid ${solid(line)}`;
         if (shape === 'ellipse') box.style.borderRadius = '50%';
         if (shape === 'roundRect') box.style.borderRadius = '8pt';
+        box.shape = s;
         await image(layer, one(s, 'a:blip'), box);
         const table = one(s, 'a:tbl');
         if (table) {
