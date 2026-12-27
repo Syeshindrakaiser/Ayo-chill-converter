@@ -115,10 +115,11 @@ fun ConvertScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Files",
+                        text = "Ayo Converter",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.primary
                     )
+                    Text("Convert and view files, fully offline", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -142,19 +143,13 @@ fun ConvertScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .drawBehind {
-                            drawRoundRect(
-                                color = dashColor,
-                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                                style = Stroke(
-                                    width = 1.6.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                                )
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(androidx.compose.ui.graphics.Color(0xFF2563EB), androidx.compose.ui.graphics.Color(0xFF7C3AED), androidx.compose.ui.graphics.Color(0xFFDB2777))
                             )
-                        }
+                        )
                         .clickable(enabled = !uiState.isConverting, onClick = onBrowseFiles)
-                        .padding(horizontal = 20.dp, vertical = 22.dp)
+                        .padding(horizontal = 20.dp, vertical = 32.dp)
                         .testTag("convert_dropzone")
                 ) {
                     Column(
@@ -163,8 +158,8 @@ fun ConvertScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(24.dp))
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
@@ -179,7 +174,7 @@ fun ConvertScreen(
                                     imageVector = Icons.Outlined.UploadFile,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(36.dp)
                                 )
                             }
                         }
@@ -191,24 +186,25 @@ fun ConvertScreen(
                                 stringResource(R.string.convert_batch_summary, uiState.queue.size)
                             },
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = androidx.compose.ui.graphics.Color.White,
                             textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Button(
                                 onClick = onBrowseFiles,
                                 enabled = !uiState.isConverting,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                    containerColor = androidx.compose.ui.graphics.Color.White,
+                                    contentColor = androidx.compose.ui.graphics.Color(0xFF1D4ED8)
                                 ),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .fillMaxWidth()
+                                    .height(52.dp)
                                     .testTag("convert_browse_files_button")
                             ) {
                                 Icon(
@@ -230,8 +226,11 @@ fun ConvertScreen(
                                 onClick = onPickImages,
                                 enabled = !uiState.isConverting,
                                 shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = androidx.compose.ui.graphics.Color.White),
+                                border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White),
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
                                     .testTag("convert_pick_images_button")
                             ) {
                                 Icon(
