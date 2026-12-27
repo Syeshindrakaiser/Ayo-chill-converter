@@ -27,7 +27,7 @@ class SettingsStore(context: Context) {
         val customLabel = prefs.getString(KEY_CUSTOM_FOLDER_LABEL, null)
         return ConversionOptions(
             pdfRenderScale = PdfRenderScale.entries.find { it.name == scaleName } ?: PdfRenderScale.HIGH,
-            pdfPageSize = PdfPageSize.entries.find { it.name == pageName } ?: PdfPageSize.A4,
+            pdfPageSize = PdfPageSize.A4,
             imageQuality = quality,
             customTreeUri = customUri,
             customFolderLabel = customLabel

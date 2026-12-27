@@ -162,35 +162,6 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                        // PDF Page Size
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.settings_page_size_label),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                PdfPageSize.entries.forEach { size ->
-                                    FilterChip(
-                                        selected = options.pdfPageSize == size,
-                                        onClick = { onSelectPageSize(size) },
-                                        label = { Text(size.name) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("settings_pagesize_${size.name.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                         // Image compression quality
                         Column {
                             Row(
