@@ -321,21 +321,40 @@ function pager(out, W, H) {
   show(0);
 }
 
-// Wide floating pictures squeeze text into a one-letter column: put them behind the text or on their own line
+// Wide floating pictures squeeze text into a one-letter column: give them their own line
 async function wordFix(zip) {
+  window.lifts = [];
+  // "No border" settings in lists are drawn by docx.js as boxes
+  for (const x of zip.file(/^word\/[^/]+\.xml$/)) zip.file(x.name, (await x.async('string')).replace(/<w:bdr w:val="(none|nil)"[^>]*\/>/g, ''));
   const f = zip.file('word/document.xml'); if (!f) return;
   zip.file('word/document.xml', (await f.async('string')).replace(/<wp:anchor [\s\S]*?<\/wp:anchor>/g, a => {
     if (+(a.match(/<wp:extent cx="(\d+)"/) || [0, 0])[1] < 3500000) return a;
-    const behind = /<wp:positionV[^>]*>\s*<wp:posOffset>-/.test(a);
-    const b = a.replace(/<wp:wrap(Square|Tight|Through)\b[^>]*?(\/>|>[\s\S]*?<\/wp:wrap\1>)/, behind ? '<wp:wrapNone/>' : '<wp:wrapTopAndBottom/>');
-    return behind ? b.replace('behindDoc="0"', 'behindDoc="1"') : b;
+    const up = a.match(/<wp:positionV[^>]*>\s*<wp:posOffset>-(\d+)/); window.lifts.push(up ? up[1] / 12700 : 0);
+    // The text in Word goes above and below these, never beside or across them
+    return a.replace(/<wp:wrap(Square|Tight|Through)\b[^>]*?(\/>|>[\s\S]*?<\/wp:wrap\1>)/, '<wp:wrapTopAndBottom/>');
   }));
 }
 
 // docx.js only breaks at saved page breaks, so split long pages and repeat the header and footer
 async function paginate(out) {
   for (const e of out.querySelectorAll('[style*="font-family"]')) if (!/serif|mono|var\(/.test(e.style.fontFamily)) e.style.fontFamily += ', Arial, sans-serif';
+  // Word's "single" line is about 1.15 times the font size; docx.js uses 1.0, which moves page breaks
+  for (const c of out.parentNode.querySelectorAll('style')) if (c.textContent.includes('docx')) c.textContent = c.textContent.replace(/line-height:\s*(\d*\.?\d+)(?=\s*[;}])/g, (m, n) => 'line-height: ' + (n * 1.15).toFixed(3));
+  for (const e of out.querySelectorAll('[style*="line-height"]')) if (/^[\d.]+$/.test(e.style.lineHeight)) e.style.lineHeight = e.style.lineHeight * 1.15;
+  // Empty lines still take up space in Word
+  for (const p of out.querySelectorAll('article p')) if (!p.textContent && !p.querySelector('img,svg,br')) p.append('\u200b');
   await Promise.all([...out.querySelectorAll('img')].map(i => i.decode().catch(() => {})));
+  // Word draws a wide picture after its line of text, lifted by its negative offset
+  let n = 0;
+  for (const img of out.querySelectorAll('article p img')) {
+    const p = img.closest('p'), wrap = img.parentElement;
+    if (img.offsetWidth < p.parentElement.clientWidth * 0.55 || !p.textContent.trim()) continue;
+    p.append(wrap);
+    wrap.style.display = 'block';
+    const lift = window.lifts[n++] || 0;
+    if (lift) { wrap.style.marginTop = `calc(-${lift}pt - 1.2em)`; p.dataset.lift = lift; }
+    img.style.mixBlendMode = 'multiply';
+  }
   for (const page of [...out.querySelectorAll('section.docx')]) {
     const art = page.querySelector(':scope > article'); if (!art) continue;
     const cs = getComputedStyle(page), max = parseFloat(cs.minHeight) - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
@@ -347,14 +366,39 @@ async function paginate(out) {
     const add = block => {
       box.append(block);
       if (box.offsetHeight <= max) return;
+      // A closing picture may use the blank lines above it, so it stays on this page
+      if (block.querySelector('img')) {
+        const hidden = [];
+        for (let e = block.previousElementSibling; e && box.offsetHeight > max && !e.textContent.replace(/[\s\u200b]/g, '') && !e.querySelector('img'); e = e.previousElementSibling) { e.style.display = 'none'; hidden.push(e); }
+        if (box.offsetHeight <= max) return;
+        hidden.forEach(e => e.style.display = '');
+      }
       if (block.tagName === 'TABLE' && block.rows.length > 1) {
         const rest = block.cloneNode(false), cols = block.querySelector('colgroup');
         if (cols) rest.append(cols.cloneNode(true));
         while (box.offsetHeight > max && block.rows.length > 1) rest.insertBefore(block.rows[block.rows.length - 1], rest.rows[0] || null);
         if (rest.rows.length) { next(); add(rest); }
-      } else if (box.children.length > 1) { next(); add(block); }
+      } else if (box.children.length > 1) {
+        // A heading moves to the next page together with what follows it
+        const old = box, heads = [];
+        block.remove();
+        let room = block.dataset.lift ? block.dataset.lift * 4 / 3 + 30 : 0;
+        while (old.children.length > 1 && (room > 0 || /heading/i.test(old.lastElementChild.className))) { room -= old.lastElementChild.offsetHeight; heads.unshift(old.lastElementChild); old.lastElementChild.remove(); }
+        next(); box.append(...heads); add(block);
+      }
     };
     blocks.forEach(add);
+    // A lifted picture must not climb into the header at the top of a new page
+    for (let q = page; q; q = q === last ? null : q.nextElementSibling) for (const p of q.querySelectorAll('article p[data-lift]')) {
+      const short = p.dataset.lift * 4 / 3 - (p.offsetTop - p.parentElement.offsetTop);
+      if (short > 0) p.style.marginTop = short + 'px';
+    }
+    // Drop pages that ended up holding only empty lines
+    for (let q = last; q !== page; ) {
+      const before = q.previousElementSibling, body = q.querySelector(':scope > article');
+      if (!body.textContent.replace(/[\s\u200b]/g, '') && !body.querySelector('img,svg,table')) q.remove();
+      q = before;
+    }
   }
 }
 
