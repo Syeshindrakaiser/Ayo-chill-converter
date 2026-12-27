@@ -198,7 +198,7 @@ object OoxmlEngine {
                         runBold = bVal == null || (bVal != "0" && bVal != "false")
                     }
                     "t" -> if (inParagraph) inText = true
-                    "tab" -> if (inParagraph) paraBuffer.append('\t')
+                    "tab" -> if (inParagraph && !inPPr) paraBuffer.append('\t')
                     "br", "cr" -> if (inParagraph) paraBuffer.append('\n')
                 }
 
@@ -591,7 +591,9 @@ object OoxmlEngine {
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.START_TAG && localName(parser.name) == "sldId") {
-                    val rid = attrValue(parser, "id")
+                    val rid = (0 until parser.attributeCount)
+                        .firstOrNull { parser.getAttributeName(it).endsWith(":id") }
+                        ?.let { parser.getAttributeValue(it) }
                     if (rid != null && rels.containsKey(rid)) {
                         orderedPaths.add(normalizeRelativePath("ppt", rels.getValue(rid)))
                     }

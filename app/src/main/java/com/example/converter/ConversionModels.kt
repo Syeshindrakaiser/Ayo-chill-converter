@@ -126,8 +126,8 @@ object ConversionMatrix {
     }
 
     val desktopOnlyNotes: List<Pair<String, String>> = listOf(
-        "Scanned PDF → text" to "Needs OCR, which is not included.",
-        "PPTX → PDF" to "Needs LibreOffice to keep slide layouts, images, and charts intact.",
+        "Scanned PDF to text" to "Needs OCR, which is not included.",
+        "PPTX to PDF" to "Needs LibreOffice to keep slide layouts, images, and charts intact.",
         "Legacy .xls" to "Needs LibreOffice; re-save as .xlsx to convert on Android."
     )
 }

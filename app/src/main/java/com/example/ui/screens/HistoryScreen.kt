@@ -301,7 +301,7 @@ private fun HistoryRecordCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${record.sourceExt} → ${record.targetExt} · $relTime",
+                        text = "${record.sourceExt} to ${record.targetExt} · $relTime",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

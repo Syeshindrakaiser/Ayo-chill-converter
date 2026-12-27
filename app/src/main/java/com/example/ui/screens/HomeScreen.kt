@@ -81,12 +81,13 @@ private data class SupportedFormatCardData(
 )
 
 private val verifiedFormatCards = listOf(
-    SupportedFormatCardData("PDF", "Portable Docs", "→ PNG, JPG (all pages)", FormatPdfColor, Icons.Filled.PictureAsPdf),
-    SupportedFormatCardData("IMG", "JPG · PNG · WEBP · BMP", "→ PDF, JPG, PNG, WEBP", FormatImageColor, Icons.Filled.Image),
-    SupportedFormatCardData("DOCX", "Word Documents", "→ TXT, PDF", FormatDocxColor, Icons.Filled.Description),
-    SupportedFormatCardData("TXT", "Plain Text (Unicode)", "→ PDF, DOCX", FormatTxtColor, Icons.Filled.TextFields),
-    SupportedFormatCardData("CSV", "Comma-Separated", "→ XLSX, PDF, TXT", FormatCsvColor, Icons.Filled.TableChart),
-    SupportedFormatCardData("XLSX", "Excel Workbooks", "→ CSV, PDF, TXT", FormatXlsxColor, Icons.Filled.TableChart)
+    SupportedFormatCardData("PDF", "Portable Docs", "to DOCX, TXT, PNG, JPG", FormatPdfColor, Icons.Filled.PictureAsPdf),
+    SupportedFormatCardData("IMG", "JPG · PNG · WEBP · BMP", "to PDF, JPG, PNG, WEBP", FormatImageColor, Icons.Filled.Image),
+    SupportedFormatCardData("DOCX", "Word Documents", "to TXT, PDF", FormatDocxColor, Icons.Filled.Description),
+    SupportedFormatCardData("PPTX", "Presentations", "to PDF, TXT", FormatDocxColor, Icons.Filled.Description),
+    SupportedFormatCardData("TXT", "Plain Text (Unicode)", "to PDF, DOCX", FormatTxtColor, Icons.Filled.TextFields),
+    SupportedFormatCardData("CSV", "Comma-Separated", "to XLSX, PDF, TXT", FormatCsvColor, Icons.Filled.TableChart),
+    SupportedFormatCardData("XLSX", "Excel Workbooks", "to CSV, PDF, TXT", FormatXlsxColor, Icons.Filled.TableChart)
 )
 
 @Composable
@@ -474,7 +475,7 @@ private fun RecentActivityRow(
                 Spacer(modifier = Modifier.height(2.dp))
                 val detail = if (record.isCompleted) {
                     val outSize = if (record.outputSizeBytes >= 0) " · ${FileFormatUtils.formatBytes(record.outputSizeBytes)}" else ""
-                    "${record.sourceExt} → ${record.targetExt}$outSize"
+                    "${record.sourceExt} to ${record.targetExt}$outSize"
                 } else {
                     record.errorMessage ?: "Failed"
                 }
