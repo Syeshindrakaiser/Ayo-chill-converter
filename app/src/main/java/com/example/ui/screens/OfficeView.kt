@@ -21,7 +21,7 @@ fun office(c: Context, file: File, ext: String): File {
     fun asset(n: String) = c.assets.open(n).bufferedReader().use { it.readText() }
     val page = File(c.cacheDir, "office.html")
     page.bufferedWriter().use { w ->
-        w.write("<meta charset='utf-8'><meta name='viewport' content='width=device-width'><body style='margin:0;background:#ddd'><div id='out'></div>")
+        w.write("<meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1, maximum-scale=8, user-scalable=yes'><body style='margin:0;background:#ddd'><div id='out'></div>")
         for (n in listOf("jszip.js", "docx.js", "office.js")) {
             w.write("<script>")
             w.write(asset(n))

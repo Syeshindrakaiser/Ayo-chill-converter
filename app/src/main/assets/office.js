@@ -273,36 +273,44 @@ async function slides(zip, out) {
   pager(out, W, H);
 }
 
-// Print view: shrink each Word page to the screen width
+// Refit only when the screen itself changes size, never because of a pinch zoom
+function onScreenChange(fn) {
+  const size = () => document.documentElement.clientWidth + 'x' + document.documentElement.clientHeight;
+  let last = size();
+  addEventListener('resize', () => { if (size() !== last) { last = size(); fn(); } });
+}
+
+// Print view: shrink each Word page to the screen width. Auto margins never clip the left edge.
 function fitPages(out) {
-  el('style', '', document.head).textContent = '.docx-wrapper{background:#e8e8e8!important;padding:8px!important}.docx-wrapper>section.docx{margin-bottom:8px!important}';
-  const fit = () => { for (const p of out.querySelectorAll('section.docx')) { p.style.zoom = 1; p.style.zoom = Math.min(1, (innerWidth - 16) / p.offsetWidth); } };
-  fit(); addEventListener('resize', fit);
+  el('style', '', document.head).textContent = '.docx-wrapper{background:#e8e8e8!important;padding:8px!important;align-items:flex-start!important}.docx-wrapper>section.docx{margin:0 auto 8px!important;flex-shrink:0}';
+  const fit = () => { for (const p of out.querySelectorAll('section.docx')) { p.style.zoom = 1; p.style.zoom = Math.min(1, (document.documentElement.clientWidth - 16) / p.offsetWidth); } };
+  fit(); onScreenChange(fit);
 }
 
 // One slide at a time: swipe or use the buttons
 function pager(out, W, H) {
   const frames = [...out.querySelectorAll('.frame')]; if (!frames.length) return;
-  el('style', '', document.head).textContent = '@media screen{body{background:#e8e8e8!important;overflow:hidden}}@media print{.nav{display:none!important}.frame{display:block!important}}';
-  const nav = el('div', 'position:fixed;left:0;right:0;bottom:0;height:56px;display:flex;justify-content:space-around;align-items:center;background:#fff;font:16px sans-serif', out);
+  el('style', '', document.head).textContent = '@media screen{body{background:#e8e8e8!important}.nav button{border:0;border-radius:999px;padding:12px 24px;font:600 15px sans-serif;color:#fff;background:linear-gradient(135deg,#2563eb,#7c3aed,#db2777);box-shadow:0 4px 12px #7c3aed55;transition:transform .12s}.nav button:active{transform:scale(.94)}.nav button:disabled{background:#d1d5db;box-shadow:none}.nav span{padding:6px 16px;border-radius:999px;background:#eef2ff;color:#3730a3;font-weight:600}}@media print{.nav{display:none!important}.frame{display:block!important}}';
+  const nav = el('div', 'position:fixed;left:0;right:0;bottom:0;height:68px;display:flex;box-shadow:0 -2px 10px #0001;justify-content:space-around;align-items:center;background:#fff;font:16px sans-serif', out);
   nav.className = 'nav';
-  const button = t => { const b = el('button', 'padding:8px 20px;font-size:16px', nav); b.textContent = t; return b; };
+  const button = t => { const b = el('button', '', nav); b.textContent = t; return b; };
   const prev = button('Previous'), count = el('span', '', nav), next = button('Next');
   let at = 0, x0 = null;
   function show(i) {
     at = Math.max(0, Math.min(frames.length - 1, i));
-    const scale = Math.max(0.05, Math.min((innerWidth - 16) / (W * 4 / 3), (innerHeight - 72) / (H * 4 / 3)));
+    const scale = Math.max(0.05, Math.min((document.documentElement.clientWidth - 16) / (W * 4 / 3), (document.documentElement.clientHeight - 84) / (H * 4 / 3)));
     frames.forEach((f, n) => {
       f.style.display = n === at ? 'block' : 'none';
       f.style.width = W * 4 / 3 * scale + 'px'; f.style.height = H * 4 / 3 * scale + 'px';
-      f.style.margin = Math.max(8, (innerHeight - 56 - H * 4 / 3 * scale) / 2) + 'px auto';
+      f.style.margin = Math.max(8, (document.documentElement.clientHeight - 68 - H * 4 / 3 * scale) / 2) + 'px auto';
       f.firstChild.style.transform = `scale(${scale})`;
     });
+    prev.disabled = at === 0; next.disabled = at === frames.length - 1;
     count.textContent = (at + 1) + ' / ' + frames.length;
   }
   prev.onclick = () => show(at - 1); next.onclick = () => show(at + 1);
   addEventListener('touchstart', e => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; });
   addEventListener('touchend', e => { if (x0 !== null && (!window.visualViewport || visualViewport.scale < 1.05)) { const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60) show(at + (d < 0 ? 1 : -1)); } });
-  addEventListener('resize', () => show(at));
+  onScreenChange(() => show(at));
   show(0);
 }
