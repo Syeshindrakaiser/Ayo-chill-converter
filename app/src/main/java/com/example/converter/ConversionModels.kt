@@ -23,7 +23,7 @@ enum class OutputFormat(val ext: String, val label: String, val mimeType: String
     DOCX("docx", "DOCX", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     XLSX("xlsx", "XLSX", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     CSV("csv", "CSV", "text/csv"),
-    DOCX_EXACT("docx", "DOCX exact", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    DOCX_EXACT("docx", "DOCX", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 }
 
 enum class PdfPageSize(val label: String, val widthPt: Int, val heightPt: Int) {
@@ -103,7 +103,7 @@ object ConversionMatrix {
 
     fun supportedOutputsFor(ext: String): List<OutputFormat> =
         when (ext.lowercase(Locale.ROOT)) {
-            "pdf" -> listOf(OutputFormat.DOCX_EXACT, OutputFormat.DOCX, OutputFormat.TXT, OutputFormat.PNG, OutputFormat.JPG)
+            "pdf" -> listOf(OutputFormat.DOCX_EXACT, OutputFormat.TXT, OutputFormat.PNG, OutputFormat.JPG)
             "pptx" -> listOf(OutputFormat.PDF, OutputFormat.TXT)
             "docx" -> listOf(OutputFormat.TXT, OutputFormat.PDF)
             "xlsx" -> listOf(OutputFormat.CSV, OutputFormat.PDF, OutputFormat.TXT)
