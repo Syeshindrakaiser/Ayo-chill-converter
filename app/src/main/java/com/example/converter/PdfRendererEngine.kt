@@ -308,18 +308,23 @@ object PdfRendererEngine {
     fun slidesToPdf(
         slides: List<SlideContent>,
         title: String,
-        output: OutputStream
+        output: OutputStream,
+        size: Pair<Int, Int>? = null
     ) {
         // Landscape 16:9 presentation cards
         val pageW = 792
         val pageH = 446
+        val (sizeW, sizeH) = size ?: (pageW to pageH)
         val doc = PdfDocument()
         try {
             slides.forEachIndexed { idx, slide ->
                 val pageNum = idx + 1
-                val page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+                val page = doc.startPage(PdfDocument.PageInfo.Builder(sizeW, sizeH, pageNum).create())
                 val canvas = page.canvas
                 canvas.drawColor(Color.rgb(245, 247, 250))
+                val fit = minOf(sizeW / pageW.toFloat(), sizeH / pageH.toFloat())
+                canvas.translate((sizeW - pageW * fit) / 2, (sizeH - pageH * fit) / 2)
+                canvas.scale(fit, fit)
 
                 val cardRect = RectF(28f, 26f, pageW - 28f, pageH - 28f)
                 val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }

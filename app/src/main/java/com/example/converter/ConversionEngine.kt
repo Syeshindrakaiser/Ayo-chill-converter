@@ -204,17 +204,16 @@ class ConversionEngine(private val context: Context) {
             }
 
             file.category == FileCategory.DOCX && target == OutputFormat.PDF -> {
-                onStep("Parsing DOCX layout…", 0.3f)
-                val blocks = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readDocxBlocks(it) }
-                    ?: throw IOException("Unable to read DOCX file.")
-                onStep("Rendering PDF pages…", 0.7f)
+                // Uses the page size and margins saved in the document
+                onStep("Rendering PDF pages…", 0.5f)
                 val ref = storage.writeUniqueFile(
                     stem = file.baseName,
                     ext = OutputFormat.PDF.ext,
                     mimeType = OutputFormat.PDF.mimeType,
                     customTreeUri = options.customTreeUri
                 ) { stream ->
-                    PdfRendererEngine.docxBlocksToPdf(blocks, file.displayName, options.pdfPageSize, stream)
+                    (resolver.openInputStream(file.uri) ?: throw IOException("Unable to read DOCX file."))
+                        .use { DocxToPdf.convert(it, stream) }
                 }
                 outputs.add(ref)
             }
@@ -391,6 +390,7 @@ class ConversionEngine(private val context: Context) {
                 onStep("Reading presentation slides…", 0.35f)
                 val slides = resolver.openInputStream(file.uri)?.use { OoxmlEngine.readPptxSlides(it) }
                     ?: throw IOException("Unable to read PPTX file.")
+                val size = resolver.openInputStream(file.uri)?.use { slideSize(it) }
                 onStep("Rendering slide summary PDF…", 0.75f)
                 val ref = storage.writeUniqueFile(
                     stem = file.baseName,
@@ -398,7 +398,7 @@ class ConversionEngine(private val context: Context) {
                     mimeType = OutputFormat.PDF.mimeType,
                     customTreeUri = options.customTreeUri
                 ) { stream ->
-                    PdfRendererEngine.slidesToPdf(slides, file.displayName, stream)
+                    PdfRendererEngine.slidesToPdf(slides, file.displayName, stream, size)
                 }
                 outputs.add(ref)
             }
@@ -450,5 +450,18 @@ class ConversionEngine(private val context: Context) {
             durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
             locationLabel = location
         )
+    }
+
+    /** Slide width and height in points, as saved in the presentation. */
+    private fun slideSize(input: java.io.InputStream): Pair<Int, Int>? {
+        java.util.zip.ZipInputStream(input).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: return null
+                if (entry.name != "ppt/presentation.xml") continue
+                val tag = Regex("<p:sldSz[^>]*>").find(zip.readBytes().decodeToString())?.value ?: return null
+                fun points(name: String) = Regex("\\b$name=\"(\\d+)\"").find(tag)?.groupValues?.get(1)?.toLong()?.div(12700)?.toInt()
+                return (points("cx") ?: return null) to (points("cy") ?: return null)
+            }
+        }
     }
 }

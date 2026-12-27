@@ -70,7 +70,7 @@
     <string name="settings_folder_default">Downloads/Ayo Converter</string>
     <string name="settings_folder_reset">Reset to Downloads</string>
     <string name="settings_pdf_scale_label">PDF render resolution</string>
-    <string name="settings_page_size_label">Document PDF page size</string>
+    <string name="settings_page_size_label">Page size for TXT and CSV PDFs</string>
     <string name="settings_image_quality_label">JPEG / WEBP quality</string>
     <string name="settings_section_engines">LOCAL CONVERSION ENGINES</string>
     <string name="settings_section_privacy">PRIVACY &amp; SAFETY</string>
