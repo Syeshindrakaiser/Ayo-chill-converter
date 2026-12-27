@@ -95,7 +95,9 @@ fun ConvertScreen(
     onConvertMore: () -> Unit,
     onOpenOutput: (OutputFileRef) -> Unit,
     onShareOutput: (OutputFileRef) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    recent: List<com.example.data.ConversionRecord> = emptyList(),
+    onOpenRecent: (com.example.data.ConversionRecord) -> Unit = {}
 ) {
     val dashColor = MaterialTheme.colorScheme.outline
 
@@ -113,14 +115,9 @@ fun ConvertScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = stringResource(R.string.convert_title),
+                        text = "Files",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = stringResource(R.string.convert_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -195,13 +192,6 @@ fun ConvertScreen(
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "PDF · DOCX · XLSX · TXT · CSV · JPG · PNG · WEBP · BMP",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(14.dp))
@@ -411,57 +401,6 @@ fun ConvertScreen(
                 }
             }
 
-            // Save Location Card
-            item {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FolderOpen,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.convert_output_folder),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = outputLocationLabel,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Existing files are never overwritten (_1, _2 appended)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(
-                            onClick = onChangeFolder,
-                            enabled = !uiState.isConverting,
-                            modifier = Modifier.testTag("convert_change_folder_button")
-                        ) {
-                            Text(text = stringResource(R.string.convert_folder_change))
-                        }
-                    }
-                }
-            }
-
             // Active Progress Indicator
             if (resultState is BatchResultState.Running) {
                 val p = resultState.progress
@@ -517,7 +456,7 @@ fun ConvertScreen(
             }
 
             // Primary Convert CTA
-            item {
+            if (uiState.queue.isNotEmpty()) item {
                 Button(
                     onClick = onStartConversion,
                     enabled = uiState.canStart,
@@ -552,6 +491,40 @@ fun ConvertScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (recent.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Recent",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                items(recent, key = { "recent_${it.id}" }) { rec ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenRecent(rec) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = rec.outputNames.firstOrNull() ?: rec.sourceName,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "From ${rec.sourceName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
     }

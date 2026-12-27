@@ -78,7 +78,7 @@ private data class NavDestinationItem(
 )
 
 private val navDestinations = listOf(
-    NavDestinationItem(Routes.CONVERT, R.string.nav_convert, Icons.Filled.SwapHoriz, Icons.Outlined.SwapHoriz, "nav_convert"),
+    NavDestinationItem(Routes.CONVERT, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     NavDestinationItem(Routes.HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
     NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 )
@@ -300,6 +300,12 @@ fun YoHydrogenApp(
                     composable(Routes.CONVERT) {
                         ConvertScreen(
                             uiState = convertState,
+                            recent = allHistory.filter { it.isCompleted }.take(5),
+                            onOpenRecent = { rec ->
+                                rec.outputUris.firstOrNull()?.let { u ->
+                                    viewModel.openFile(Uri.parse(u), rec.primaryMimeType)
+                                }
+                            },
                             outputLocationLabel = locationLabel,
                             onBrowseFiles = { openFilesLauncher.launch(supportedMimeFilters) },
                             onPickImages = {
