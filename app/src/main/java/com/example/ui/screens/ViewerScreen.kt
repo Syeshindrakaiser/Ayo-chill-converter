@@ -14,6 +14,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.window.DialogProperties
@@ -406,24 +410,42 @@ fun ViewerScreen() {
                         }
                         is View_.Pdf -> androidx.compose.foundation.layout.BoxWithConstraints(box.background(androidx.compose.ui.graphics.Color(0xFFE8E8E8))) {
                             var zoom by remember(v) { mutableStateOf(1f) }
+                            var panX by remember(v) { mutableStateOf(0f) }
+                            val down = remember(v) { androidx.compose.foundation.lazy.LazyListState() }
+                            val screen = constraints.maxWidth.toFloat()
                             val pageWidth = maxWidth * zoom
+                            val across = androidx.compose.foundation.gestures.rememberScrollableState { d ->
+                                val old = panX
+                                panX = (old - d).coerceIn(0f, screen * (zoom - 1f))
+                                old - panX
+                            }
                             androidx.compose.foundation.layout.Box(Modifier.pointerInput(v) {
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                     do {
                                         val e = awaitPointerEvent(PointerEventPass.Initial)
-                                        if (e.changes.count { it.pressed } > 1) {
-                                            zoom = (zoom * e.calculateZoom()).coerceIn(1f, 5f)
+                                        if (e.changes.count { it.pressed && it.previousPressed } > 1) {
+                                            val z = (zoom * e.calculateZoom()).coerceIn(1f, 5f)
+                                            val f = z / zoom
+                                            // Keep the spot under the fingers where it is, sideways and down
+                                            val mid = e.calculateCentroid(useCurrent = false)
+                                            val move = e.calculatePan()
+                                            zoom = z
+                                            panX = ((panX + mid.x) * f - mid.x - move.x).coerceIn(0f, (size.width * (zoom - 1f)).coerceAtLeast(0f))
+                                            val y = (down.firstVisibleItemScrollOffset + mid.y) * f - mid.y - move.y
+                                            down.requestScrollToItem(down.firstVisibleItemIndex, y.toInt())
                                             e.changes.forEach { it.consume() }
                                         }
                                     } while (e.changes.any { it.pressed })
                                 }
-                            }.horizontalScroll(rememberScrollState())) {
-                                LazyColumn(Modifier.width(pageWidth).fillMaxHeight(), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            }.scrollable(across, androidx.compose.foundation.gestures.Orientation.Horizontal).clipToBounds()) {
+                                LazyColumn(Modifier.wrapContentWidth(androidx.compose.ui.Alignment.Start, unbounded = true).width(pageWidth).fillMaxHeight()
+                                    .offset { androidx.compose.ui.unit.IntOffset(-panX.coerceIn(0f, (screen * (zoom - 1f)).coerceAtLeast(0f)).toInt(), 0) },
+                                    state = down, contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items((0 until v.pages).toList()) { PdfPage(v.file, it) }
                                 }
                             }
-                            if (zoom > 1f) Button({ zoom = 1f }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
+                            if (zoom > 1f) Button({ zoom = 1f; panX = 0f }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
                         }
                         is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
                         is View_.Html -> HtmlChoice(v.text, box)
