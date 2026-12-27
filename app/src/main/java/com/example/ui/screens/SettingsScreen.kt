@@ -257,50 +257,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Honest Desktop-Only List
-            item {
-                SectionLabel("DESKTOP-ONLY (NOT SHOWN ON ANDROID)")
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ConversionMatrix.desktopOnlyNotes.forEach { (pair, reason) ->
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Info,
-                                    contentDescription = null,
-                                    tint = StatusWarning,
-                                    modifier = Modifier
-                                        .padding(top = 2.dp)
-                                        .size(16.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = pair,
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
-                                    Text(
-                                        text = reason,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Privacy Card
             item {
                 SectionLabel(stringResource(R.string.settings_section_privacy))

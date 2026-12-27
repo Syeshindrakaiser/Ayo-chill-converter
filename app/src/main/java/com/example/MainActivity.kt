@@ -11,7 +11,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -219,7 +223,8 @@ fun YoHydrogenApp(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 700.dp
+        val useRail = maxWidth >= 600.dp && maxHeight >= 480.dp
+        val showAllLabels = maxWidth >= 400.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -235,6 +240,7 @@ fun YoHydrogenApp(
                             val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
                             NavigationBarItem(
                                 selected = selected,
+                                alwaysShowLabel = showAllLabels,
                                 onClick = { navigateTo(dest.route) },
                                 icon = {
                                     Icon(
@@ -242,7 +248,7 @@ fun YoHydrogenApp(
                                         contentDescription = stringResource(dest.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(dest.labelRes)) },
+                                label = { Text(stringResource(dest.labelRes), maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag(dest.testTag)
                             )
                         }
@@ -278,7 +284,7 @@ fun YoHydrogenApp(
                                         contentDescription = stringResource(dest.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(dest.labelRes)) },
+                                label = { Text(stringResource(dest.labelRes), maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag(dest.testTag)
                             )
                         }
@@ -286,10 +292,13 @@ fun YoHydrogenApp(
                     }
                 }
 
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
                 NavHost(
                     navController = navController,
                     startDestination = Routes.CONVERT,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .widthIn(max = if (currentDestination?.route == Routes.VIEWER) Dp.Unspecified else 720.dp)
+                        .fillMaxSize()
                 ) {
                     composable(Routes.HOME) {
                         HomeScreen(
@@ -383,6 +392,7 @@ fun YoHydrogenApp(
                             onChangeImageQuality = viewModel::setImageQuality
                         )
                     }
+                }
                 }
             }
         }
