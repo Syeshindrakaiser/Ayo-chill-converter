@@ -34,7 +34,8 @@ enum class PdfPageSize(val label: String, val widthPt: Int, val heightPt: Int) {
 enum class PdfRenderScale(val label: String, val factor: Float) {
     STANDARD("Standard (1.5×)", 1.5f),
     HIGH("High (2×)", 2.0f),
-    PRINT("Print (3×)", 3.0f)
+    PRINT("Print (3×)", 3.0f),
+    ULTRA("Ultra (up to 3600 px)", 5f)
 }
 
 data class ConversionOptions(

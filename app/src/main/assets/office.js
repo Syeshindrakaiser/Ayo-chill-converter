@@ -302,7 +302,7 @@ function pager(out, W, H) {
   }
   prev.onclick = () => show(at - 1); next.onclick = () => show(at + 1);
   addEventListener('touchstart', e => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; });
-  addEventListener('touchend', e => { if (x0 !== null) { const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60) show(at + (d < 0 ? 1 : -1)); } });
+  addEventListener('touchend', e => { if (x0 !== null && (!window.visualViewport || visualViewport.scale < 1.05)) { const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60) show(at + (d < 0 ? 1 : -1)); } });
   addEventListener('resize', () => show(at));
   show(0);
 }

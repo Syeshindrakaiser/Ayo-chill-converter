@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
@@ -160,19 +162,25 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
 
 @Composable
 private fun PdfPage(file: File, index: Int) {
-    val bitmap = remember(file, index) {
-        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-            PdfRenderer(fd).use { r ->
-                r.openPage(index).use { p ->
-                    Bitmap.createBitmap(p.width * 2, p.height * 2, Bitmap.Config.ARGB_8888).also {
-                        it.eraseColor(Color.WHITE)
-                        p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+    // About 2400 px wide, rendered off the main thread
+    val bitmap by androidx.compose.runtime.produceState<Bitmap?>(null, file, index) {
+        value = withContext(Dispatchers.IO) {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                PdfRenderer(fd).use { r ->
+                    r.openPage(index).use { p ->
+                        val scale = minOf(2400f / p.width, 4000f / p.height)
+                        Bitmap.createBitmap((p.width * scale).toInt(), (p.height * scale).toInt(), Bitmap.Config.ARGB_8888).also {
+                            it.eraseColor(Color.WHITE)
+                            p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        }
                     }
                 }
             }
         }
     }
-    Image(bitmap.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+    bitmap?.let {
+        Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+    } ?: androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().aspectRatio(0.707f))
 }
 
 @Composable
@@ -227,8 +235,15 @@ fun ViewerScreen() {
                                 }
                             }
                         }
-                        is View_.Pdf -> LazyColumn(box.background(androidx.compose.ui.graphics.Color(0xFFE8E8E8)), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items((0 until v.pages).toList()) { PdfPage(v.file, it) }
+                        is View_.Pdf -> androidx.compose.foundation.layout.BoxWithConstraints(box.background(androidx.compose.ui.graphics.Color(0xFFE8E8E8))) {
+                            var zoom by remember(v) { mutableStateOf(1) }
+                            val pageWidth = maxWidth * zoom
+                            androidx.compose.foundation.layout.Box(Modifier.horizontalScroll(rememberScrollState())) {
+                                LazyColumn(Modifier.width(pageWidth).fillMaxHeight(), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items((0 until v.pages).toList()) { PdfPage(v.file, it) }
+                                }
+                            }
+                            Button({ zoom = zoom % 3 + 1 }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Zoom ${zoom}x") }
                         }
                         is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
                         is View_.Html -> HtmlChoice(v.text, box)
