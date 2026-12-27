@@ -111,14 +111,12 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         )
 
-        val sharedUri = extractSharedUri(intent)
-        if (savedInstanceState == null && intent?.action == Intent.ACTION_VIEW) viewRequest.value = intent.data
+        openIncoming(intent)
 
         setContent {
             YoHydrogenTheme {
                 YoHydrogenApp(
-                    viewModel = viewModel,
-                    initialSharedUri = sharedUri
+                    viewModel = viewModel
                 )
             }
         }
@@ -126,27 +124,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Intent.ACTION_VIEW) viewRequest.value = intent.data
-        extractSharedUri(intent)?.let { uri ->
-            viewModel.addUris(listOf(uri))
-        }
+        setIntent(intent)
+        openIncoming(intent)
     }
 
-    private fun extractSharedUri(intent: Intent?): Uri? {
-        if (intent?.action != Intent.ACTION_SEND) return null
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+    /** "Open with" and "Share" both show the file in the viewer. */
+    @Suppress("DEPRECATION")
+    private fun openIncoming(intent: Intent?) {
+        val action = intent?.action
+        if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        if (intent.getBooleanExtra("opened", false)) return
+        val uri = intent.data
+            ?: intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM).takeIf { action == Intent.ACTION_SEND }
+            ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        if (uri == null) {
+            android.widget.Toast.makeText(this, "No file received from that app", android.widget.Toast.LENGTH_LONG).show()
+            return
         }
+        intent.putExtra("opened", true)
+        viewRequest.value = uri
     }
 }
 
 @Composable
 fun YoHydrogenApp(
-    viewModel: MainViewModel,
-    initialSharedUri: Uri? = null
+    viewModel: MainViewModel
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -199,13 +201,6 @@ fun YoHydrogenApp(
 
     LaunchedEffect(viewRequest.value, currentDestination == null) {
         if (viewRequest.value != null && currentDestination != null) navigateTo(Routes.VIEWER)
-    }
-
-    LaunchedEffect(initialSharedUri) {
-        if (initialSharedUri != null) {
-            viewModel.addUris(listOf(initialSharedUri))
-            navigateTo(Routes.CONVERT)
-        }
     }
 
     LaunchedEffect(toastMessage) {
