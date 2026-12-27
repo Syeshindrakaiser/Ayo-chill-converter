@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.example.converter.DocxToPdf
 import com.example.converter.OutputFormat
 import com.example.converter.OutputStorage
 import com.example.converter.PdfRendererEngine
@@ -87,6 +88,38 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
         if (uri != null) run(uri)
     }
 
+    fun runDocx(uri: Uri) {
+        busy = true
+        log = "$ docx2pdf\n"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val temp = File(context.cacheDir, "docx2pdf.pdf")
+                try {
+                    val count = context.contentResolver.openInputStream(uri)!!.use { input ->
+                        temp.outputStream().use { DocxToPdf.convert(input, it) }
+                    }
+                    val saved = OutputStorage(context).writeUniqueFile(
+                        stem = "terminal_output",
+                        ext = "pdf",
+                        mimeType = "application/pdf",
+                        customTreeUri = customTreeUri
+                    ) { stream -> temp.inputStream().use { it.copyTo(stream) } }
+                    "$count page(s)\nDone. Saved: ${saved.fileName}\n"
+                } catch (e: Throwable) {
+                    "Error: ${e.message}\n"
+                } finally {
+                    temp.delete()
+                }
+            }
+            log += result
+            busy = false
+        }
+    }
+
+    val docxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runDocx(uri)
+    }
+
     Column(
         modifier = modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -110,6 +143,13 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(text = if (busy) "Running…" else "PDF to DOCX (run Python)")
+        }
+        Button(
+            onClick = { docxPicker.launch(arrayOf(OutputFormat.DOCX.mimeType)) },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = if (busy) "Running…" else "DOCX to PDF")
         }
     }
 }
