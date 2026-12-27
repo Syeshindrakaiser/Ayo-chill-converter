@@ -300,20 +300,21 @@ function pager(out, W, H) {
   function show(i) {
     at = Math.max(0, Math.min(frames.length - 1, i));
     const wide = (document.documentElement.clientWidth - 16) / (W * 4 / 3);
-    const scale = Math.max(0.05, scroll ? wide : Math.min(wide, (document.documentElement.clientHeight - 84) / (H * 4 / 3)));
+    const scale = Math.max(0.05, scroll ? wide : Math.min(wide, (nav.getBoundingClientRect().top - 16) / (H * 4 / 3)));
     frames.forEach((f, n) => {
       f.style.display = scroll || n === at ? 'block' : 'none';
       f.style.width = W * 4 / 3 * scale + 'px'; f.style.height = H * 4 / 3 * scale + 'px';
-      f.style.margin = scroll ? '8px auto' : Math.max(8, (document.documentElement.clientHeight - 68 - H * 4 / 3 * scale) / 2) + 'px auto';
+      f.style.margin = scroll ? '8px auto' : Math.max(8, (nav.getBoundingClientRect().top - H * 4 / 3 * scale) / 2) + 'px auto';
       f.firstChild.style.transform = `scale(${scale})`;
     });
+    if (!scroll) scrollTo(0, 0);
     prev.disabled = at === 0; next.disabled = at === frames.length - 1;
     count.textContent = (at + 1) + ' / ' + frames.length;
     prev.hidden = next.hidden = count.hidden = scroll;
     mode.textContent = scroll ? '▶ Play' : 'Scroll';
     out.style.paddingBottom = scroll ? '76px' : '0';
   }
-  mode.onclick = () => { scroll = !scroll; show(at); };
+  mode.onclick = () => { if (scroll) at = Math.max(0, frames.findIndex(f => f.getBoundingClientRect().bottom > f.offsetHeight / 2)); scroll = !scroll; show(at); };
   prev.onclick = () => show(at - 1); next.onclick = () => show(at + 1);
   addEventListener('touchstart', e => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; });
   addEventListener('touchend', e => { if (!scroll && x0 !== null && (!window.visualViewport || visualViewport.scale < 1.05)) { const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60) show(at + (d < 0 ? 1 : -1)); } });

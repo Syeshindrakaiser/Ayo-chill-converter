@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.scrollable
@@ -316,6 +317,31 @@ private fun ViewerBar(title: String, actions: @Composable RowScope.() -> Unit) {
     }
 }
 
+// Pinch to zoom at the fingers, drag to move around
+@Composable
+private fun ZoomImage(bitmap: Bitmap, name: String, modifier: Modifier) {
+    var zoom by remember(bitmap) { mutableStateOf(1f) }
+    var at by remember(bitmap) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    Box(modifier.clipToBounds().pointerInput(bitmap) {
+        detectTransformGestures { mid, pan, change, _ ->
+            val z = (zoom * change).coerceIn(1f, 8f)
+            val to = mid - (mid - at) * (z / zoom) + pan
+            at = androidx.compose.ui.geometry.Offset(to.x.coerceIn(size.width * (1f - z), 0f), to.y.coerceIn(size.height * (1f - z), 0f))
+            zoom = z
+        }
+    }) {
+        Image(bitmap.asImageBitmap(), name, Modifier.fillMaxSize().graphicsLayer {
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+            scaleX = zoom
+            scaleY = zoom
+            translationX = at.x
+            translationY = at.y
+        })
+        if (zoom > 1f) Button({ zoom = 1f; at = androidx.compose.ui.geometry.Offset.Zero },
+            Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
+    }
+}
+
 @Composable
 fun ViewerScreen() {
     val c = LocalContext.current.applicationContext
@@ -447,7 +473,7 @@ fun ViewerScreen() {
                             }
                             if (zoom > 1f) Button({ zoom = 1f; panX = 0f }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
                         }
-                        is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
+                        is View_.Picture -> ZoomImage(v.bitmap, title, box)
                         is View_.Html -> HtmlChoice(v.text, box)
                         is View_.Web -> key(v) {
                             WebBox(box, true) {
