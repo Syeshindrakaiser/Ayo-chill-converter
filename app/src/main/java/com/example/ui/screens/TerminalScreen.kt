@@ -142,7 +142,7 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
             enabled = !busy,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(text = if (busy) "Running…" else "PDF to DOCX (run Python)")
+            Text(text = if (busy) "Running…" else "PDF to DOCX")
         }
         Button(
             onClick = { docxPicker.launch(arrayOf(OutputFormat.DOCX.mimeType)) },
