@@ -2,7 +2,7 @@ async function show(b64, ext) {
   const out = document.getElementById('out');
   try {
     const zip = await JSZip.loadAsync(b64, {base64: true});
-    if (ext.startsWith('doc')) await docx.renderAsync(await zip.generateAsync({type: 'blob'}), out, null, {inWrapper: true, experimental: true});
+    if (ext.startsWith('doc')) { await docx.renderAsync(await zip.generateAsync({type: 'blob'}), out, null, {inWrapper: true, experimental: true}); fitPages(out); }
     else if (ext.startsWith('xls')) await sheets(zip, out);
     else await slides(zip, out);
   } catch (e) { out.textContent = 'Cannot display: ' + e.message; }
@@ -270,4 +270,39 @@ async function slides(zip, out) {
     }
     for (const l of [...layers].reverse()) await walk(l, one(l.doc, 'p:spTree'), page);
   }
+  pager(out, W, H);
+}
+
+// Print view: shrink each Word page to the screen width
+function fitPages(out) {
+  el('style', '', document.head).textContent = '.docx-wrapper{background:#e8e8e8!important;padding:8px!important}.docx-wrapper>section.docx{margin-bottom:8px!important}';
+  const fit = () => { for (const p of out.querySelectorAll('section.docx')) { p.style.zoom = 1; p.style.zoom = Math.min(1, (innerWidth - 16) / p.offsetWidth); } };
+  fit(); addEventListener('resize', fit);
+}
+
+// One slide at a time: swipe or use the buttons
+function pager(out, W, H) {
+  const frames = [...out.querySelectorAll('.frame')]; if (!frames.length) return;
+  el('style', '', document.head).textContent = '@media screen{body{background:#e8e8e8!important;overflow:hidden}}@media print{.nav{display:none!important}.frame{display:block!important}}';
+  const nav = el('div', 'position:fixed;left:0;right:0;bottom:0;height:56px;display:flex;justify-content:space-around;align-items:center;background:#fff;font:16px sans-serif', out);
+  nav.className = 'nav';
+  const button = t => { const b = el('button', 'padding:8px 20px;font-size:16px', nav); b.textContent = t; return b; };
+  const prev = button('Previous'), count = el('span', '', nav), next = button('Next');
+  let at = 0, x0 = null;
+  function show(i) {
+    at = Math.max(0, Math.min(frames.length - 1, i));
+    const scale = Math.max(0.05, Math.min((innerWidth - 16) / (W * 4 / 3), (innerHeight - 72) / (H * 4 / 3)));
+    frames.forEach((f, n) => {
+      f.style.display = n === at ? 'block' : 'none';
+      f.style.width = W * 4 / 3 * scale + 'px'; f.style.height = H * 4 / 3 * scale + 'px';
+      f.style.margin = Math.max(8, (innerHeight - 56 - H * 4 / 3 * scale) / 2) + 'px auto';
+      f.firstChild.style.transform = `scale(${scale})`;
+    });
+    count.textContent = (at + 1) + ' / ' + frames.length;
+  }
+  prev.onclick = () => show(at - 1); next.onclick = () => show(at + 1);
+  addEventListener('touchstart', e => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; });
+  addEventListener('touchend', e => { if (x0 !== null) { const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60) show(at + (d < 0 ? 1 : -1)); } });
+  addEventListener('resize', () => show(at));
+  show(0);
 }

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.background
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -195,35 +198,51 @@ fun ViewerScreen() {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1)
         Button({ picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Open any file") }
-        val box = Modifier.fillMaxWidth().weight(1f)
-        when (val v = shown) {
-            null -> Spacer(box)
-            is View_.Words -> SelectionContainer(box) {
-                LazyColumn {
-                    items(v.text.ifBlank { "(no readable text)" }.lines().flatMap { it.chunked(2000).ifEmpty { listOf("") } }) {
-                        Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+    }
+
+    if (shown != null) Dialog(
+        onDismissRequest = { shown = null },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        MaterialTheme(colorScheme = lightColorScheme()) {
+            Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color.White) {
+                Column {
+                    Row(Modifier.padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(title, Modifier.weight(1f), maxLines = 1)
+                        TextButton({ shown = null }) { Text("Close") }
+                    }
+                    val box = Modifier.fillMaxWidth().weight(1f)
+                    when (val v = shown) {
+                        null -> Unit
+                        is View_.Words -> SelectionContainer(box) {
+                            LazyColumn {
+                                items(v.text.ifBlank { "(no readable text)" }.lines().flatMap { it.chunked(2000).ifEmpty { listOf("") } }) {
+                                    Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        is View_.Pdf -> LazyColumn(box.background(androidx.compose.ui.graphics.Color(0xFFE8E8E8)), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items((0 until v.pages).toList()) { PdfPage(v.file, it) }
+                        }
+                        is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
+                        is View_.Html -> HtmlChoice(v.text, box)
+                        is View_.Web -> key(v) {
+                            WebBox(box, true) {
+                                settings.allowFileAccess = true
+                                loadUrl("file://" + v.page.path)
+                            }
+                        }
+                        is View_.Media -> AndroidView(
+                            factory = { VideoView(it).apply {
+                                setVideoPath(v.file.path)
+                                setMediaController(MediaController(it))
+                                setOnPreparedListener { start() }
+                            } },
+                            modifier = box
+                        )
                     }
                 }
             }
-            is View_.Pdf -> LazyColumn(box, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items((0 until v.pages).toList()) { PdfPage(v.file, it) }
-            }
-            is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
-            is View_.Html -> HtmlChoice(v.text, box)
-            is View_.Web -> key(v) {
-                WebBox(box, true) {
-                    settings.allowFileAccess = true
-                    loadUrl("file://" + v.page.path)
-                }
-            }
-            is View_.Media -> AndroidView(
-                factory = { VideoView(it).apply {
-                    setVideoPath(v.file.path)
-                    setMediaController(MediaController(it))
-                    setOnPreparedListener { start() }
-                } },
-                modifier = box
-            )
         }
     }
 }
