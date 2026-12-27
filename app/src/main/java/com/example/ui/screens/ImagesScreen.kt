@@ -120,11 +120,20 @@ fun ImagesScreen(customTreeUri: String?) {
         }
     }
 
-    val many = rememberLauncherForActivityResult(OpenMultipleDocuments()) { list ->
-        if (list.isNotEmpty()) work { combine(c, list, side, customTreeUri) }
+    val picked = remember { mutableStateListOf<Uri>() }
+    fun gallery() = android.content.Intent(
+        android.content.Intent.ACTION_PICK,
+        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    ).putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true)
+    fun uris(d: android.content.Intent?): List<Uri> =
+        d?.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } } ?: listOfNotNull(d?.data)
+    val add = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
+        picked.addAll(uris(it.data))
+        status = "${picked.size} photo(s) selected"
     }
-    val shrink = rememberLauncherForActivityResult(OpenMultipleDocuments()) { list ->
-        if (list.isNotEmpty()) work { list.joinToString("\n") { compress(c, it, customTreeUri) } }
+    val shrink = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
+        val list = uris(it.data)
+        if (list.isNotEmpty()) work { list.joinToString("\n") { u -> compress(c, u, customTreeUri) } }
     }
 
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -133,8 +142,10 @@ fun ImagesScreen(customTreeUri: String?) {
             FilterChip(selected = !side, onClick = { side = false }, label = { Text("Top to bottom") })
             FilterChip(selected = side, onClick = { side = true }, label = { Text("Side by side") })
         }
-        Button({ many.launch(arrayOf("image/*")) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Combine images") }
-        Button({ shrink.launch(arrayOf("image/*")) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Compress under 10 MB") }
+        Button({ add.launch(gallery()) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Add photos from Gallery") }
+        Button({ val list = picked.toList(); work { combine(c, list, side, customTreeUri) } }, Modifier.fillMaxWidth(), enabled = !busy && picked.size >= 2) { Text("Combine ${picked.size} photos") }
+        TextButton({ picked.clear(); status = "Selection cleared" }, enabled = !busy && picked.isNotEmpty()) { Text("Clear selection") }
+        Button({ shrink.launch(gallery()) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Compress under 10 MB") }
         Text(status)
     }
 }
