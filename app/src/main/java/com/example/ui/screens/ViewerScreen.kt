@@ -39,6 +39,7 @@ private sealed class View_ {
     class Pdf(val file: File, val pages: Int) : View_()
     class Picture(val bitmap: Bitmap) : View_()
     class Html(val text: String) : View_()
+    class Web(val page: File) : View_()
     class Media(val file: File) : View_()
 }
 
@@ -141,11 +142,7 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
             o.inJustDecodeBounds = false
             BitmapFactory.decodeFile(f.path, o)?.let { View_.Picture(it) } ?: View_.Words(raw(f))
         }
-        "docx", "docm" -> zip { strip(it.text("word/document.xml")) }
-        "xlsx", "xlsm" -> zip { xlsx(it) }
-        "pptx" -> zip { z ->
-            numbered(z, "ppt/slides/slide").mapIndexed { i, s -> "== Slide ${i + 1} ==\n" + strip(z.text(s)) }.joinToString("\n")
-        }
+        "docx", "docm", "xlsx", "xlsm", "pptx" -> View_.Web(office(c, f, ext))
         "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
         "zip", "apk", "jar", "epub", "aab" -> zip { z ->
             z.entries().toList().joinToString("\n") { "${it.name}  (${it.size} bytes)" }
@@ -212,14 +209,13 @@ fun ViewerScreen() {
                 items((0 until v.pages).toList()) { PdfPage(v.file, it) }
             }
             is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
-            is View_.Html -> AndroidView(
-                factory = { WebView(it).apply {
-                    settings.blockNetworkLoads = true
-                    settings.builtInZoomControls = true
-                    loadDataWithBaseURL(null, v.text, "text/html", "UTF-8", null)
-                } },
-                modifier = box
-            )
+            is View_.Html -> HtmlChoice(v.text, box)
+            is View_.Web -> key(v) {
+                WebBox(box, true) {
+                    settings.allowFileAccess = true
+                    loadUrl("file://" + v.page.path)
+                }
+            }
             is View_.Media -> AndroidView(
                 factory = { VideoView(it).apply {
                     setVideoPath(v.file.path)
