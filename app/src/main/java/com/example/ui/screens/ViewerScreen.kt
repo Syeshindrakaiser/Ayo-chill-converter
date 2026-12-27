@@ -1,0 +1,233 @@
+package com.example.ui.screens
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.graphics.*
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.webkit.WebView
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.*
+import java.io.File
+import java.util.zip.ZipFile
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+
+private sealed class View_ {
+    class Words(val text: String) : View_()
+    class Pdf(val file: File, val pages: Int) : View_()
+    class Picture(val bitmap: Bitmap) : View_()
+    class Html(val text: String) : View_()
+    class Media(val file: File) : View_()
+}
+
+private const val MAX = 400_000
+
+private fun ZipFile.text(name: String) =
+    getEntry(name)?.let { getInputStream(it).readBytes().toString(Charsets.UTF_8) } ?: ""
+
+private fun strip(xml: String) = xml
+    .replace(Regex("</(w:p|a:p|text:p|text:h|table:table-row|p|div)>"), "\n")
+    .replace(Regex("<[^>]*>"), "")
+    .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+    .replace("&apos;", "'").replace("&amp;", "&")
+
+private fun tags(xml: String, tag: String): List<Element> {
+    if (xml.isEmpty()) return emptyList()
+    val n = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        .parse(xml.byteInputStream()).getElementsByTagName(tag)
+    return (0 until n.length).map { n.item(it) as Element }
+}
+
+private fun numbered(z: ZipFile, prefix: String) = z.entries().toList().map { it.name }
+    .filter { it.startsWith(prefix) && it.endsWith(".xml") }
+    .sortedBy { it.removePrefix(prefix).removeSuffix(".xml").toIntOrNull() ?: 0 }
+
+private fun xlsx(z: ZipFile): String {
+    val shared = tags(z.text("xl/sharedStrings.xml"), "si").map { it.textContent }
+    val out = StringBuilder()
+    for (sheet in numbered(z, "xl/worksheets/sheet")) {
+        out.append("\n== ${sheet.substringAfterLast('/')} ==\n")
+        for (row in tags(z.text(sheet), "row")) {
+            val cells = row.getElementsByTagName("c")
+            for (i in 0 until cells.length) {
+                val cell = cells.item(i) as Element
+                val v = cell.textContent
+                val value = if (cell.getAttribute("t") == "s") shared.getOrElse(v.toIntOrNull() ?: -1) { v } else v
+                out.append(cell.getAttribute("r")).append(": ").append(value).append("   ")
+            }
+            out.append('\n')
+            if (out.length > MAX) return out.toString()
+        }
+    }
+    return out.toString()
+}
+
+private fun database(f: File): String {
+    val out = StringBuilder()
+    SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+        val names = db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        for (t in names) {
+            out.append("\n== $t (first 100 rows) ==\n")
+            db.rawQuery("SELECT * FROM \"${t.replace("\"", "\"\"")}\" LIMIT 100", null).use { c ->
+                out.append(c.columnNames.joinToString(" | ")).append('\n')
+                while (c.moveToNext() && out.length < MAX) {
+                    out.append((0 until c.columnCount).joinToString(" | ") {
+                        if (c.getType(it) == Cursor.FIELD_TYPE_BLOB) "[blob]" else c.getString(it) ?: "null"
+                    }).append('\n')
+                }
+            }
+        }
+    }
+    return out.toString()
+}
+
+private fun raw(f: File): String {
+    val bytes = f.inputStream().use { s ->
+        val b = ByteArray(MAX)
+        var n = 0
+        while (n < MAX) { val r = s.read(b, n, MAX - n); if (r < 0) break; n += r }
+        b.copyOf(n)
+    }
+    if (bytes.size > 1 && bytes[0] == (-1).toByte() && bytes[1] == (-2).toByte()) return String(bytes, Charsets.UTF_16)
+    if (bytes.take(4096).none { it == 0.toByte() }) return String(bytes, Charsets.UTF_8)
+    return "Binary file, first 4 KB shown as hex\n\n" + bytes.take(4096).chunked(8).joinToString("\n") { row ->
+        row.joinToString(" ") { "%02X".format(it) }.padEnd(25) +
+            row.map { val ch = it.toInt().toChar(); if (ch in ' '..'~') ch else '.' }.joinToString("")
+    }
+}
+
+private fun open(c: Context, uri: Uri): Pair<String, View_> {
+    val name = c.contentResolver.query(uri, null, null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
+    } ?: "file"
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val f = File(c.cacheDir, "viewer.$ext")
+    c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+
+    fun zip(read: (ZipFile) -> String) = View_.Words(ZipFile(f).use(read))
+    val view = when (ext) {
+        "pdf" -> ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            PdfRenderer(fd).use { View_.Pdf(f, it.pageCount) }
+        }
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif" -> {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, o)
+            o.inSampleSize = 1
+            while (maxOf(o.outWidth, o.outHeight) / o.inSampleSize > 3000) o.inSampleSize *= 2
+            o.inJustDecodeBounds = false
+            BitmapFactory.decodeFile(f.path, o)?.let { View_.Picture(it) } ?: View_.Words(raw(f))
+        }
+        "docx", "docm" -> zip { strip(it.text("word/document.xml")) }
+        "xlsx", "xlsm" -> zip { xlsx(it) }
+        "pptx" -> zip { z ->
+            numbered(z, "ppt/slides/slide").mapIndexed { i, s -> "== Slide ${i + 1} ==\n" + strip(z.text(s)) }.joinToString("\n")
+        }
+        "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
+        "zip", "apk", "jar", "epub", "aab" -> zip { z ->
+            z.entries().toList().joinToString("\n") { "${it.name}  (${it.size} bytes)" }
+        }
+        "db", "sqlite", "sqlite3" -> View_.Words(database(f))
+        "html", "htm", "svg" -> View_.Html(f.readText())
+        "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac" -> View_.Media(f)
+        else -> View_.Words(raw(f))
+    }
+    return name to view
+}
+
+@Composable
+private fun PdfPage(file: File, index: Int) {
+    val bitmap = remember(file, index) {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            PdfRenderer(fd).use { r ->
+                r.openPage(index).use { p ->
+                    Bitmap.createBitmap(p.width * 2, p.height * 2, Bitmap.Config.ARGB_8888).also {
+                        it.eraseColor(Color.WHITE)
+                        p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    }
+                }
+            }
+        }
+    }
+    Image(bitmap.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+}
+
+@Composable
+fun ViewerScreen() {
+    val c = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var title by remember { mutableStateOf("Viewer") }
+    var shown by remember { mutableStateOf<View_?>(null) }
+    val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) {
+            shown = null
+            title = "Opening…"
+            scope.launch {
+                val (n, v) = withContext(Dispatchers.IO) {
+                    try { open(c, uri) } catch (e: Throwable) { "Viewer" to View_.Words("Cannot open: ${e.message}") }
+                }
+                title = n
+                shown = v
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1)
+        Button({ picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Open any file") }
+        val box = Modifier.fillMaxWidth().weight(1f)
+        when (val v = shown) {
+            null -> Spacer(box)
+            is View_.Words -> SelectionContainer(box) {
+                LazyColumn {
+                    items(v.text.ifBlank { "(no readable text)" }.lines().flatMap { it.chunked(2000).ifEmpty { listOf("") } }) {
+                        Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    }
+                }
+            }
+            is View_.Pdf -> LazyColumn(box, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items((0 until v.pages).toList()) { PdfPage(v.file, it) }
+            }
+            is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
+            is View_.Html -> AndroidView(
+                factory = { WebView(it).apply {
+                    settings.blockNetworkLoads = true
+                    settings.builtInZoomControls = true
+                    loadDataWithBaseURL(null, v.text, "text/html", "UTF-8", null)
+                } },
+                modifier = box
+            )
+            is View_.Media -> AndroidView(
+                factory = { VideoView(it).apply {
+                    setVideoPath(v.file.path)
+                    setMediaController(MediaController(it))
+                    setOnPreparedListener { start() }
+                } },
+                modifier = box
+            )
+        }
+    }
+}

@@ -1,0 +1,122 @@
+package com.example.ui.screens
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.*
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.converter.OutputStorage
+import kotlinx.coroutines.*
+import java.io.ByteArrayOutputStream
+
+private const val LIMIT = 10_000_000
+
+private fun load(c: Context, u: Uri): Bitmap =
+    if (Build.VERSION.SDK_INT >= 28)
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver, u)) { d, _, _ ->
+            d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    else c.contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it) }
+        ?: error("Cannot read image")
+
+private fun save(c: Context, tree: String?, stem: String, ext: String, write: (java.io.OutputStream) -> Unit) =
+    OutputStorage(c).writeUniqueFile(
+        stem = stem, ext = ext,
+        mimeType = if (ext == "png") "image/png" else "image/jpeg",
+        customTreeUri = tree
+    ) { write(it) }.fileName
+
+private fun combine(c: Context, uris: List<Uri>, side: Boolean, tree: String?): String {
+    require(uris.size >= 2) { "Pick 2 or more images" }
+    val sizes = uris.map { u -> load(c, u).let { b -> (b.width to b.height).also { b.recycle() } } }
+    val w = if (side) sizes.sumOf { it.first } else sizes.maxOf { it.first }
+    val h = if (side) sizes.maxOf { it.second } else sizes.sumOf { it.second }
+    val info = ActivityManager.MemoryInfo()
+    (c.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+    require(w.toLong() * h * 4 < info.availMem / 2) { "${w}x$h is too big for this phone. Use fewer images." }
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    canvas.drawColor(Color.WHITE)
+    var at = 0
+    for (u in uris) {
+        val b = load(c, u)
+        val x = if (side) at else (w - b.width) / 2
+        val y = if (side) (h - b.height) / 2 else at
+        // Explicit rectangle keeps every pixel 1:1
+        canvas.drawBitmap(b, null, Rect(x, y, x + b.width, y + b.height), null)
+        at += if (side) b.width else b.height
+        b.recycle()
+    }
+    val name = save(c, tree, "combined", "png") { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    out.recycle()
+    return "Saved $name (${w}x$h, lossless PNG)"
+}
+
+private fun compress(c: Context, u: Uri, tree: String?): String {
+    val original = c.contentResolver.openInputStream(u)!!.use { it.readBytes() }
+    if (original.size < LIMIT) return "Already under 10 MB, left unchanged"
+    var b = load(c, u)
+    if (b.hasAlpha()) {
+        val flat = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
+        Canvas(flat).apply { drawColor(Color.WHITE); drawBitmap(b, 0f, 0f, null) }
+        b = flat
+    }
+    var quality = 95
+    while (true) {
+        val bytes = ByteArrayOutputStream()
+        b.compress(Bitmap.CompressFormat.JPEG, quality, bytes)
+        if (bytes.size() < LIMIT) {
+            val name = save(c, tree, "compressed", "jpg") { bytes.writeTo(it) }
+            return "Saved $name (${bytes.size() / 1000} KB, ${b.width}x${b.height}, quality $quality)"
+        }
+        // Lower quality first, shrink only if that is not enough
+        if (quality > 80) quality -= 5
+        else b = Bitmap.createScaledBitmap(b, (b.width * 0.9f).toInt(), (b.height * 0.9f).toInt(), true)
+    }
+}
+
+@Composable
+fun ImagesScreen(customTreeUri: String?) {
+    val c = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("Combine images in the order picked, or compress to under 10 MB.") }
+    var busy by remember { mutableStateOf(false) }
+    var side by remember { mutableStateOf(false) }
+
+    fun work(job: () -> String) {
+        busy = true
+        status = "Working…"
+        scope.launch {
+            status = withContext(Dispatchers.IO) {
+                try { job() } catch (e: Throwable) { "Error: ${e.message}" }
+            }
+            busy = false
+        }
+    }
+
+    val many = rememberLauncherForActivityResult(OpenMultipleDocuments()) { list ->
+        if (list.isNotEmpty()) work { combine(c, list, side, customTreeUri) }
+    }
+    val shrink = rememberLauncherForActivityResult(OpenMultipleDocuments()) { list ->
+        if (list.isNotEmpty()) work { list.joinToString("\n") { compress(c, it, customTreeUri) } }
+    }
+
+    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Images", style = MaterialTheme.typography.headlineMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !side, onClick = { side = false }, label = { Text("Top to bottom") })
+            FilterChip(selected = side, onClick = { side = true }, label = { Text("Side by side") })
+        }
+        Button({ many.launch(arrayOf("image/*")) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Combine images") }
+        Button({ shrink.launch(arrayOf("image/*")) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Compress under 10 MB") }
+        Text(status)
+    }
+}
