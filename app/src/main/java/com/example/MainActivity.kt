@@ -57,12 +57,15 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.MainViewModel
 import com.example.ui.components.HydrogenBrandMark
 import com.example.ui.screens.ConvertScreen
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.Terminal
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.YoHydrogenTheme
 
 object Routes {
+    const val TERMINAL = "terminal"
     const val HOME = "home"
     const val CONVERT = "convert"
     const val HISTORY = "history"
@@ -80,6 +83,7 @@ private data class NavDestinationItem(
 private val navDestinations = listOf(
     NavDestinationItem(Routes.CONVERT, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     NavDestinationItem(Routes.HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
+    NavDestinationItem(Routes.TERMINAL, R.string.nav_terminal, Icons.Filled.Terminal, Icons.Outlined.Terminal, "nav_terminal"),
     NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 )
 
@@ -346,6 +350,10 @@ fun YoHydrogenApp(
                             onDeleteRecord = viewModel::deleteHistoryItem,
                             onClearAll = viewModel::clearHistory
                         )
+                    }
+
+                    composable(Routes.TERMINAL) {
+                        com.example.ui.screens.TerminalScreen(customTreeUri = options.customTreeUri)
                     }
 
                     composable(Routes.SETTINGS) {

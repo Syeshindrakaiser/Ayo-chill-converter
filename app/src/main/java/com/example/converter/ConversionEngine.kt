@@ -119,6 +119,31 @@ class ConversionEngine(private val context: Context) {
                 }
             }
 
+            file.category == FileCategory.PDF && target == OutputFormat.DOCX_EXACT -> {
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = target.ext,
+                    mimeType = target.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    PageDocx(stream).use { docx ->
+                        PdfRendererEngine.renderPdfPages(
+                            resolver = resolver,
+                            uri = file.uri,
+                            outputFormat = OutputFormat.JPG,
+                            scaleFactor = 2f,
+                            jpegQuality = options.imageQuality
+                        ) { pageIdx, totalPages, bytes ->
+                            onStep("Adding page $pageIdx of $totalPages", pageIdx.toFloat() / totalPages.coerceAtLeast(1))
+                            val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+                            docx.addPage(bytes, size.outWidth / 2f, size.outHeight / 2f)
+                        }
+                    }
+                }
+                outputs.add(ref)
+            }
+
             file.category == FileCategory.PDF && (target == OutputFormat.TXT || target == OutputFormat.DOCX) -> {
                 onStep("Extracting PDF text…", 0.4f)
                 PDFBoxResourceLoader.init(context.applicationContext)
@@ -142,7 +167,9 @@ class ConversionEngine(private val context: Context) {
                     mimeType = target.mimeType,
                     customTreeUri = options.customTreeUri
                 ) { stream ->
-                    if (target == OutputFormat.DOCX) OoxmlEngine.textToDocx(text, stream)
+                    if (target == OutputFormat.DOCX) resolver.openInputStream(file.uri)!!.use { input ->
+                        PDDocument.load(input).use { PdfToDocx.write(it, stream) }
+                    }
                     else stream.write(text.toByteArray(Charsets.UTF_8))
                 }
                 outputs.add(ref)

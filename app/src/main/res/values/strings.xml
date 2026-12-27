@@ -76,4 +76,5 @@
     <string name="settings_section_privacy">PRIVACY &amp; SAFETY</string>
     <string name="settings_privacy_body">This app does not declare internet permission. Files are decoded, transformed, and written entirely in memory and local storage on your device. Existing files are never overwritten.</string>
     <string name="settings_section_about">SUPPORTED MATRIX</string>
+    <string name="nav_terminal">Terminal</string>
 </resources>
