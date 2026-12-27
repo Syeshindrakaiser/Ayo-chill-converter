@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.GradientHeader
 import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -119,16 +120,7 @@ fun HistoryScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = stringResource(R.string.history_title),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = stringResource(R.string.history_subtitle),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        GradientHeader(stringResource(R.string.history_title), stringResource(R.string.history_subtitle))
                     }
                     if (totalRecordCount > 0) {
                         TextButton(

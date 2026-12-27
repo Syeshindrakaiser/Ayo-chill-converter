@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import com.example.ui.components.GradientHeader
+import com.example.ui.components.AyoGradient
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.window.Dialog
@@ -210,8 +216,12 @@ fun ViewerScreen() {
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1)
-        Button({ picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth()) { Text("Open any file") }
+        GradientHeader("Viewer", "Open PDF, Word, Excel, slides and more")
+        Button(
+            { picker.launch(arrayOf("*/*")) },
+            Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(14.dp)).background(AyoGradient),
+            colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
+        ) { Text("Open any file") }
     }
 
     if (shown != null) Dialog(

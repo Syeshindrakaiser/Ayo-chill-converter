@@ -246,6 +246,11 @@ fun YoHydrogenApp(
                         navDestinations.forEach { dest ->
                             val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
                             NavigationBarItem(
+                                colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                    selectedIconColor = androidx.compose.ui.graphics.Color.White,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary
+                                ),
                                 selected = selected,
                                 alwaysShowLabel = showAllLabels,
                                 onClick = { navigateTo(dest.route) },
