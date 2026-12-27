@@ -97,6 +97,9 @@ private val navDestinations = listOf(
     NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 )
 
+/** File sent by "Open with", waiting for the viewer. */
+val viewRequest = androidx.compose.runtime.mutableStateOf<Uri?>(null)
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
@@ -109,6 +112,7 @@ class MainActivity : ComponentActivity() {
         )
 
         val sharedUri = extractSharedUri(intent)
+        if (savedInstanceState == null && intent?.action == Intent.ACTION_VIEW) viewRequest.value = intent.data
 
         setContent {
             YoHydrogenTheme {
@@ -122,6 +126,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW) viewRequest.value = intent.data
         extractSharedUri(intent)?.let { uri ->
             viewModel.addUris(listOf(uri))
         }
@@ -190,6 +195,10 @@ fun YoHydrogenApp(
         if (treeUri != null) {
             viewModel.setCustomFolderUri(treeUri)
         }
+    }
+
+    LaunchedEffect(viewRequest.value, currentDestination == null) {
+        if (viewRequest.value != null && currentDestination != null) navigateTo(Routes.VIEWER)
     }
 
     LaunchedEffect(initialSharedUri) {

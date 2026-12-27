@@ -181,17 +181,23 @@ fun ViewerScreen() {
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("Viewer") }
     var shown by remember { mutableStateOf<View_?>(null) }
-    val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri != null) {
-            shown = null
-            title = "Opening…"
-            scope.launch {
-                val (n, v) = withContext(Dispatchers.IO) {
-                    try { open(c, uri) } catch (e: Throwable) { "Viewer" to View_.Words("Cannot open: ${e.message}") }
-                }
-                title = n
-                shown = v
+    fun show(uri: Uri) {
+        shown = null
+        title = "Opening…"
+        scope.launch {
+            val (n, v) = withContext(Dispatchers.IO) {
+                try { open(c, uri) } catch (e: Throwable) { "Viewer" to View_.Words("Cannot open: ${e.message}") }
             }
+            title = n
+            shown = v
+        }
+    }
+    val picker = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) show(uri) }
+    val request = com.example.viewRequest.value
+    androidx.compose.runtime.LaunchedEffect(request) {
+        if (request != null) {
+            show(request)
+            com.example.viewRequest.value = null
         }
     }
 
