@@ -184,10 +184,10 @@ fun ImagesScreen(customTreeUri: String?) {
             FilterChip(selected = !grid && !side, onClick = { grid = false; side = false }, label = { Text("Vertical") })
             FilterChip(selected = !grid && side, onClick = { grid = false; side = true }, label = { Text("Side by side") })
         }
-        Button({ add.launch(gallery()) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Add photos from Gallery") }
-        Button({ val list = picked.toList(); work { if (grid) collage(c, list, customTreeUri) else combine(c, list, side, customTreeUri) } }, Modifier.fillMaxWidth(), enabled = !busy && picked.size >= 2) { Text(if (grid) "Make collage (${picked.size})" else "Combine ${picked.size} photos") }
+        Button({ add.launch(gallery()) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy) { Text("Add photos from Gallery") }
+        Button({ val list = picked.toList(); work { if (grid) collage(c, list, customTreeUri) else combine(c, list, side, customTreeUri) } }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy && picked.size >= 2) { Text(if (grid) "Make collage (${picked.size})" else "Combine ${picked.size} photos") }
         TextButton({ picked.clear(); status = "Selection cleared" }, enabled = !busy && picked.isNotEmpty()) { Text("Clear selection") }
-        Button({ shrink.launch(gallery()) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Compress under 10 MB") }
+        Button({ shrink.launch(gallery()) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy) { Text("Compress under 10 MB") }
         Text(status)
     }
 }

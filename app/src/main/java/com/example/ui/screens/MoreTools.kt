@@ -60,17 +60,16 @@ private fun offscreen(c: Context, page: File, ready: (WebView) -> Unit) = WebVie
 }
 
 @Composable
-fun ToolsButtons(customTreeUri: String?) {
+fun ToolsButtons(customTreeUri: String?, onStatus: (String) -> Unit) {
     val activity = LocalContext.current
     val c = activity.applicationContext
     val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf("") }
     var web by remember { mutableStateOf<WebView?>(null) }
 
     fun work(job: suspend () -> Unit) {
-        status = "Working…"
+        onStatus("Working…")
         scope.launch {
-            try { job() } catch (e: Throwable) { status = "Error: ${e.message}" }
+            try { job() } catch (e: Throwable) { onStatus("Error: ${e.message}") }
         }
     }
 
@@ -81,7 +80,7 @@ fun ToolsButtons(customTreeUri: String?) {
     }
 
     val scan = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri != null) work { status = withContext(Dispatchers.IO) { ocr(c, uri, customTreeUri) } }
+        if (uri != null) work { onStatus(withContext(Dispatchers.IO) { ocr(c, uri, customTreeUri) }) }
     }
 
     val slides = rememberLauncherForActivityResult(OpenDocument()) { uri ->
@@ -93,7 +92,7 @@ fun ToolsButtons(customTreeUri: String?) {
                 view.evaluateJavascript("window.slideSize") { json ->
                     val size = json.trim('[', ']').split(",").mapNotNull { it.toFloatOrNull() }
                     if (size.size != 2) {
-                        status = "Error: cannot read these slides"
+                        onStatus("Error: cannot read these slides")
                     } else {
                         val media = PrintAttributes.MediaSize(
                             "slide", "Slide", (size[0] * 1000 / 72).toInt(), (size[1] * 1000 / 72).toInt()
@@ -104,7 +103,7 @@ fun ToolsButtons(customTreeUri: String?) {
                             .build()
                         (activity.getSystemService(Context.PRINT_SERVICE) as PrintManager)
                             .print("slides", view.createPrintDocumentAdapter("slides"), attributes)
-                        status = "Choose Save as PDF"
+                        onStatus("Choose Save as PDF")
                     }
                 }
             }
@@ -128,7 +127,7 @@ fun ToolsButtons(customTreeUri: String?) {
                     work {
                         val data = json.trim('"').replace("\\/", "/")
                         require(data.isNotEmpty() && data != "null") { "Cannot read this XLS file" }
-                        status = withContext(Dispatchers.IO) {
+                        val message = withContext(Dispatchers.IO) {
                             val saved = OutputStorage(c).writeUniqueFile(
                                 stem = "converted", ext = "xlsx",
                                 mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -136,16 +135,16 @@ fun ToolsButtons(customTreeUri: String?) {
                             ) { it.write(Base64.decode(data, Base64.DEFAULT)) }
                             "Saved ${saved.fileName}"
                         }
+                        onStatus(message)
                     }
                 }
             }
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button({ scan.launch(arrayOf("application/pdf")) }, Modifier.fillMaxWidth()) { Text("Scanned PDF to text") }
-        Button({ slides.launch(arrayOf("application/vnd.openxmlformats-officedocument.presentationml.presentation")) }, Modifier.fillMaxWidth()) { Text("PPTX to PDF") }
-        Button({ xls.launch(arrayOf("application/vnd.ms-excel")) }, Modifier.fillMaxWidth()) { Text("XLS to XLSX") }
-        if (status.isNotEmpty()) Text(status)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button({ scan.launch(arrayOf("application/pdf")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("Scanned PDF to text") }
+        Button({ slides.launch(arrayOf("application/vnd.openxmlformats-officedocument.presentationml.presentation")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("PPTX to PDF") }
+        Button({ xls.launch(arrayOf("application/vnd.ms-excel")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("XLS to XLSX") }
     }
 }

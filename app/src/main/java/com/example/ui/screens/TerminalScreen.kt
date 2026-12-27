@@ -126,7 +126,6 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(text = "Tools", style = MaterialTheme.typography.headlineMedium)
-        ToolsButtons(customTreeUri)
         Text(
             text = log,
             color = Color(0xFFE6E6E6),
@@ -142,16 +141,19 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
         Button(
             onClick = { picker.launch(arrayOf("application/pdf")) },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth()
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().height(52.dp)
         ) {
             Text(text = if (busy) "Running…" else "PDF to DOCX")
         }
         Button(
             onClick = { docxPicker.launch(arrayOf(OutputFormat.DOCX.mimeType)) },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth()
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().height(52.dp)
         ) {
             Text(text = if (busy) "Running…" else "DOCX to PDF")
         }
+        ToolsButtons(customTreeUri) { log = "$ ready\n$it\n" }
     }
 }
