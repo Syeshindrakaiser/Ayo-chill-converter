@@ -6,6 +6,7 @@ async function show(b64, ext) {
     else if (ext.startsWith('xls')) await sheets(zip, out);
     else await slides(zip, out);
   } catch (e) { out.textContent = 'Cannot display: ' + e.message; }
+  document.title = 'ready';
 }
 const all = (n, t) => n ? [...n.getElementsByTagName(t)] : [];
 const one = (n, t) => all(n, t)[0];
@@ -109,8 +110,11 @@ async function sheets(zip, out) {
 }
 
 async function slides(zip, out) {
+  const css = document.createElement('style'); document.head.appendChild(css);
   const main = 'ppt/presentation.xml', pres = await xml(zip, main), pr = await rels(zip, main);
   const size = one(pres, 'p:sldSz'), W = num(size, 'cx') / 12700, H = num(size, 'cy') / 12700;
+  window.slideSize = [W, H];
+  css.textContent = `@media print{@page{size:${W}pt ${H}pt;margin:0}body{background:#fff!important}*{-webkit-print-color-adjust:exact}.frame{width:${W}pt!important;height:${H}pt!important;margin:0!important;box-shadow:none!important;break-after:page}.slide{transform:none!important}}`;
   const theme = await xml(zip, byType(pr, 'theme') || 'ppt/theme/theme1.xml');
   const scheme = {};
   for (const c of (one(theme, 'a:clrScheme') || {children: []}).children) {
@@ -143,6 +147,7 @@ async function slides(zip, out) {
     const scale = (innerWidth - 16) / W;
     const frame = el('div', `width:${W * scale}px;height:${H * scale}px;margin:8px;overflow:hidden;box-shadow:0 0 6px #0005`, out);
     const page = el('div', `position:relative;overflow:hidden;width:${W}pt;height:${H}pt;background:#fff;transform-origin:0 0;font-family:sans-serif`, frame);
+    frame.className = 'frame'; page.className = 'slide';
     page.style.transform = `scale(${scale * 0.75})`;
     const bg = layers.map(l => one(l.doc, 'p:bg')).find(Boolean);
     if (bg) page.style.background = color(one(bg, 'a:solidFill') || one(bg, 'p:bgRef')) || '#fff';

@@ -8,8 +8,8 @@
     <!-- Navigation -->
     <string name="nav_home">Home</string>
     <string name="nav_convert">Convert</string>
-    <string name="nav_history">History</string>
-    <string name="nav_settings">Settings</string>
+    <string name="nav_history">Recent</string>
+    <string name="nav_settings">Setup</string>
 
     <!-- Home -->
     <string name="home_title">Your documents.\nOne simple workspace.</string>
@@ -76,7 +76,7 @@
     <string name="settings_section_privacy">PRIVACY &amp; SAFETY</string>
     <string name="settings_privacy_body">This app does not declare internet permission. Files are decoded, transformed, and written entirely in memory and local storage on your device. Existing files are never overwritten.</string>
     <string name="settings_section_about">SUPPORTED MATRIX</string>
-    <string name="nav_terminal">Terminal</string>
+    <string name="nav_terminal">Tools</string>
     <string name="nav_images">Images</string>
     <string name="nav_viewer">Viewer</string>
 </resources>

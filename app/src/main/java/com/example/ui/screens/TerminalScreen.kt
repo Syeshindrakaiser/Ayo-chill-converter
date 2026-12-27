@@ -124,7 +124,8 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(text = "Terminal", style = MaterialTheme.typography.headlineMedium)
+        Text(text = "Tools", style = MaterialTheme.typography.headlineMedium)
+        ToolsButtons(customTreeUri)
         Text(
             text = log,
             color = Color(0xFFE6E6E6),
