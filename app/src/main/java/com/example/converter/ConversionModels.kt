@@ -93,6 +93,7 @@ object ConversionMatrix {
         "pdf" -> FileCategory.PDF
         "docx" -> FileCategory.DOCX
         "xlsx" -> FileCategory.XLSX
+        "pptx" -> FileCategory.PPTX
         "txt" -> FileCategory.TXT
         "csv" -> FileCategory.CSV
         in imageExtensions -> FileCategory.IMAGE
@@ -101,7 +102,8 @@ object ConversionMatrix {
 
     fun supportedOutputsFor(ext: String): List<OutputFormat> =
         when (ext.lowercase(Locale.ROOT)) {
-            "pdf" -> listOf(OutputFormat.PNG, OutputFormat.JPG)
+            "pdf" -> listOf(OutputFormat.DOCX, OutputFormat.TXT, OutputFormat.PNG, OutputFormat.JPG)
+            "pptx" -> listOf(OutputFormat.PDF, OutputFormat.TXT)
             "docx" -> listOf(OutputFormat.TXT, OutputFormat.PDF)
             "xlsx" -> listOf(OutputFormat.CSV, OutputFormat.PDF, OutputFormat.TXT)
             "txt" -> listOf(OutputFormat.PDF, OutputFormat.DOCX)
@@ -124,8 +126,7 @@ object ConversionMatrix {
     }
 
     val desktopOnlyNotes: List<Pair<String, String>> = listOf(
-        "PDF → DOCX" to "Needs pdf2docx layout engine (desktop only).",
-        "PDF → TXT / OCR" to "Android PdfRenderer outputs images only; scanned PDFs need desktop OCR.",
+        "Scanned PDF → text" to "Needs OCR, which is not included.",
         "PPTX → PDF" to "Needs LibreOffice to keep slide layouts, images, and charts intact.",
         "Legacy .xls" to "Needs LibreOffice; re-save as .xlsx to convert on Android."
     )

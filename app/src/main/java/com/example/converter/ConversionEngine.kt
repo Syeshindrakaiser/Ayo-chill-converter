@@ -3,6 +3,9 @@ package com.example.converter
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -99,6 +102,27 @@ class ConversionEngine(private val context: Context) {
                 if (outputs.isEmpty() && total > 0) {
                     throw IOException("PDF conversion produced no image files.")
                 }
+            }
+
+            file.category == FileCategory.PDF && (target == OutputFormat.TXT || target == OutputFormat.DOCX) -> {
+                onStep("Extracting PDF text…", 0.4f)
+                PDFBoxResourceLoader.init(context.applicationContext)
+                val text = resolver.openInputStream(file.uri)?.use { input ->
+                    PDDocument.load(input).use { PDFTextStripper().getText(it) }
+                } ?: throw IOException("Unable to read PDF file.")
+                if (text.isBlank()) {
+                    throw IOException("No text found. This looks like a scanned PDF, which needs OCR.")
+                }
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = target.ext,
+                    mimeType = target.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    if (target == OutputFormat.DOCX) OoxmlEngine.textToDocx(text, stream)
+                    else stream.write(text.toByteArray(Charsets.UTF_8))
+                }
+                outputs.add(ref)
             }
 
             file.category == FileCategory.IMAGE -> {
