@@ -161,6 +161,7 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
         "db", "sqlite", "sqlite3" -> View_.Words(database(f))
         "html", "htm", "svg" -> View_.Html(f.readText())
         "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac" -> View_.Media(f)
+        "csv", "tsv" -> View_.Web(csvPage(c.cacheDir, raw(f), ext))
         else -> View_.Words(raw(f))
     }
     return name to view
