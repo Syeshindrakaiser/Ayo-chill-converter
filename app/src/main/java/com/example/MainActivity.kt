@@ -94,6 +94,7 @@ private val navDestinations = listOf(
     NavDestinationItem(Routes.CONVERT, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     NavDestinationItem(Routes.HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
     NavDestinationItem(Routes.VIEWER, R.string.nav_viewer, Icons.Filled.Visibility, Icons.Outlined.Visibility, "nav_viewer"),
+    NavDestinationItem(Routes.TERMINAL, R.string.nav_terminal, Icons.Filled.Terminal, Icons.Outlined.Terminal, "nav_terminal"),
     NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 )
 
@@ -378,6 +379,10 @@ fun YoHydrogenApp(
 
                     composable(Routes.VIEWER) {
                         com.example.ui.screens.ViewerScreen()
+                    }
+
+                    composable(Routes.TERMINAL) {
+                        com.example.ui.screens.ToolsScreen(customTreeUri = options.customTreeUri)
                     }
 
                     composable(Routes.SETTINGS) {
