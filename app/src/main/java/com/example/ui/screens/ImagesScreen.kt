@@ -54,6 +54,44 @@ private fun save(c: Context, tree: String?, stem: String, ext: String, write: (j
     return "$name to Gallery (Pictures/YO HYDROGEN)"
 }
 
+/** Grid with no cropping. Photos are only ever enlarged to fit, never shrunk. */
+private fun collage(c: Context, uris: List<Uri>, tree: String?): String {
+    require(uris.size >= 2) { "Pick 2 or more images" }
+    val sizes = uris.map { u -> load(c, u).let { b -> (b.width to b.height).also { b.recycle() } } }
+    val columns = kotlin.math.ceil(kotlin.math.sqrt(uris.size.toDouble())).toInt()
+    val rows = uris.indices.chunked(columns)
+    // Width of each row when its photos share the tallest photo's height
+    val heights = rows.map { row -> row.maxOf { sizes[it].second }.toFloat() }
+    val widths = rows.mapIndexed { r, row -> row.map { sizes[it].first * heights[r] / sizes[it].second }.sum() }
+    val inner = widths.maxOf { it }
+    val gap = (inner / 150).toInt().coerceAtLeast(4)
+    val width = inner.toInt() + gap * (columns + 1)
+    val rowHeights = rows.mapIndexed { r, row -> heights[r] * (width - gap * (row.size + 1)) / widths[r] }
+    val height = rowHeights.sum().toInt() + gap * (rows.size + 1)
+    val info = ActivityManager.MemoryInfo()
+    (c.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+    require(width.toLong() * height * 4 < info.availMem / 2) { "${width}x$height is too big for this phone. Use fewer images." }
+    val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    canvas.drawColor(Color.WHITE)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    var y = gap.toFloat()
+    rows.forEachIndexed { r, row ->
+        var x = gap.toFloat()
+        for (i in row) {
+            val b = load(c, uris[i])
+            val w = b.width * rowHeights[r] / b.height
+            canvas.drawBitmap(b, null, RectF(x, y, x + w, y + rowHeights[r]), paint)
+            x += w + gap
+            b.recycle()
+        }
+        y += rowHeights[r] + gap
+    }
+    val name = save(c, tree, "collage", "png") { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    out.recycle()
+    return "Saved $name (${width}x$height collage)"
+}
+
 private fun combine(c: Context, uris: List<Uri>, side: Boolean, tree: String?): String {
     require(uris.size >= 2) { "Pick 2 or more images" }
     val sizes = uris.map { u -> load(c, u).let { b -> (b.width to b.height).also { b.recycle() } } }
@@ -110,6 +148,7 @@ fun ImagesScreen(customTreeUri: String?) {
     var status by remember { mutableStateOf("Combine images in the order picked, or compress to under 10 MB.") }
     var busy by remember { mutableStateOf(false) }
     var side by remember { mutableStateOf(false) }
+    var grid by remember { mutableStateOf(true) }
 
     fun work(job: () -> String) {
         busy = true
@@ -141,11 +180,12 @@ fun ImagesScreen(customTreeUri: String?) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Images", style = MaterialTheme.typography.headlineMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !side, onClick = { side = false }, label = { Text("Top to bottom") })
-            FilterChip(selected = side, onClick = { side = true }, label = { Text("Side by side") })
+            FilterChip(selected = grid, onClick = { grid = true }, label = { Text("Collage") })
+            FilterChip(selected = !grid && !side, onClick = { grid = false; side = false }, label = { Text("Vertical") })
+            FilterChip(selected = !grid && side, onClick = { grid = false; side = true }, label = { Text("Side by side") })
         }
         Button({ add.launch(gallery()) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Add photos from Gallery") }
-        Button({ val list = picked.toList(); work { combine(c, list, side, customTreeUri) } }, Modifier.fillMaxWidth(), enabled = !busy && picked.size >= 2) { Text("Combine ${picked.size} photos") }
+        Button({ val list = picked.toList(); work { if (grid) collage(c, list, customTreeUri) else combine(c, list, side, customTreeUri) } }, Modifier.fillMaxWidth(), enabled = !busy && picked.size >= 2) { Text(if (grid) "Make collage (${picked.size})" else "Combine ${picked.size} photos") }
         TextButton({ picked.clear(); status = "Selection cleared" }, enabled = !busy && picked.isNotEmpty()) { Text("Clear selection") }
         Button({ shrink.launch(gallery()) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Compress under 10 MB") }
         Text(status)
