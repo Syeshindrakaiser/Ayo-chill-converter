@@ -98,7 +98,7 @@ fun BrandHeaderBar(
             Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(
-                    text = "YO HYDROGEN",
+                    text = "Ayo Converter",
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,

@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Yo Hydrogen</string>
-    <string name="brand_wordmark">YO HYDROGEN</string>
+    <string name="app_name">Ayo Converter</string>
+    <string name="brand_wordmark">Ayo Converter</string>
     <string name="brand_tagline">OFFLINE DOCUMENT CONVERTER</string>
     <string name="offline_badge_title">OFFLINE</string>
     <string name="offline_badge_detail">Local processing · No cloud uploads</string>
@@ -67,7 +67,7 @@
     <string name="settings_subtitle">Output preferences and on-device engine diagnostics.</string>
     <string name="settings_section_output">OUTPUT DEFAULTS</string>
     <string name="settings_folder_label">Default save folder</string>
-    <string name="settings_folder_default">Downloads/YO HYDROGEN</string>
+    <string name="settings_folder_default">Downloads/Ayo Converter</string>
     <string name="settings_folder_reset">Reset to Downloads</string>
     <string name="settings_pdf_scale_label">PDF render resolution</string>
     <string name="settings_page_size_label">Document PDF page size</string>

@@ -2,7 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// YO HYDROGEN Brand Palette — Swiss Lab / Precision Document Utility
+// Ayo Converter Brand Palette — Swiss Lab / Precision Document Utility
 val HydrogenTeal = Color(0xFF2563EB)
 val HydrogenTealDark = Color(0xFF1D4ED8)
 val HydrogenTealLight = Color(0xFF2DD4BF)

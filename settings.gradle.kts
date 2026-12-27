@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Yo Hydrogen"
+rootProject.name = "Ayo Converter"
 
 include(":app")

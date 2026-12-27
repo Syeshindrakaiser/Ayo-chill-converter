@@ -39,7 +39,7 @@ private fun save(c: Context, tree: String?, stem: String, ext: String, write: (j
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, name)
         put(MediaStore.Images.Media.MIME_TYPE, type)
-        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/YO HYDROGEN")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Ayo Converter")
         put(MediaStore.Images.Media.IS_PENDING, 1)
     }
     val resolver = c.contentResolver
@@ -51,7 +51,7 @@ private fun save(c: Context, tree: String?, stem: String, ext: String, write: (j
         throw e
     }
     resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-    return "$name to Gallery (Pictures/YO HYDROGEN)"
+    return "$name to Gallery (Pictures/Ayo Converter)"
 }
 
 /** Grid with no cropping. Photos are only ever enlarged to fit, never shrunk. */

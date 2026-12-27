@@ -133,7 +133,19 @@ async function slides(zip, out) {
   const kid = (n, t) => n && [...n.children].find(c => c.tagName === t);
   const solid = n => color(kid(n, 'a:solidFill'));
   const ph = s => one(s, 'p:ph');
-  const match = (doc, p) => doc && all(doc, 'p:sp').find(s => { const q = ph(s); return q && (p.getAttribute('idx') ? q.getAttribute('idx') === p.getAttribute('idx') : (q.getAttribute('type') || 'body').replace('ctrTitle', 'title') === (p.getAttribute('type') || 'body').replace('ctrTitle', 'title')); });
+  const kind = q => (q.getAttribute('type') || 'body').replace('ctrTitle', 'title').replace(/^(subTitle|obj)$/, 'body');
+  const match = (doc, p) => {
+    const list = doc ? all(doc, 'p:sp').filter(ph) : [], idx = p.getAttribute('idx');
+    return (idx && list.find(s => ph(s).getAttribute('idx') === idx)) || list.find(s => kind(ph(s)) === kind(p));
+  };
+  const fonts = {};
+  for (const [k, t] of [['mj', 'a:majorFont'], ['mn', 'a:minorFont']]) { const f = one(one(theme, t), 'a:latin'); fonts[k] = f && f.getAttribute('typeface'); }
+  const family = name => {
+    if (name && name[0] === '+') name = fonts[name.slice(1, 3)];
+    if (!name) return 'sans-serif';
+    const serif = /playfair|times|georgia|garamond|merriweather|cambria|serif|roman|lora/i.test(name) && !/sans/i.test(name);
+    return `"${name.replace(/"/g, '')}",${serif ? 'serif' : 'sans-serif'}`;
+  };
 
   for (const id of all(pres, 'p:sldId')) {
     const path = pr[id.getAttribute('r:id')].path;
@@ -179,7 +191,7 @@ async function slides(zip, out) {
           await walk(layer, s, inner);
           continue;
         }
-        const chain = [s, p && match(layers[1] && layers[1].doc, p), p && match(master, p)].filter(Boolean);
+        const lay = p && match(layers[1] && layers[1].doc, p), chain = [s, lay, p && match(master, (lay && ph(lay)) || p)].filter(Boolean);
         const xf = chain.map(n => one(n, 'a:xfrm') || one(n, 'p:xfrm')).find(Boolean);
         if (!xf) continue;
         const props = kid(s, 'p:spPr');
@@ -208,17 +220,36 @@ async function slides(zip, out) {
         const txStyle = one(master, p ? (title ? 'p:titleStyle' : 'p:bodyStyle') : 'p:otherStyle');
         const anchor = chain.map(n => { const b = one(n, 'a:bodyPr'); return b && b.getAttribute('anchor'); }).find(Boolean);
         box.style.cssText += `;display:flex;flex-direction:column;padding:3.6pt 7.2pt;justify-content:${anchor === 'ctr' ? 'center' : anchor === 'b' ? 'flex-end' : 'flex-start'}`;
+        const counts = [];
         for (const para of all(body, 'a:p')) {
           const pp = kid(para, 'a:pPr'), tag = `a:lvl${num(pp, 'lvl') + 1}pPr`;
           const styles = [pp, ...chain.map(n => one(one(n, 'a:lstStyle'), tag)), one(txStyle, tag)].filter(Boolean);
           const attr = (list, a) => list.map(n => n.getAttribute(a)).find(v => v != null);
           const defs = styles.map(n => kid(n, 'a:defRPr')).filter(Boolean);
-          const div = el('div', 'white-space:pre-wrap;line-height:1.15', box);
+          const div = el('div', 'white-space:pre-wrap;line-height:1.2;flex-shrink:0', box);
           const align = attr(styles, 'algn');
-          div.style.textAlign = align === 'ctr' ? 'center' : align === 'r' ? 'right' : 'left';
-          div.style.marginLeft = num(pp, 'lvl') * 18 + 'pt';
+          div.style.textAlign = align === 'ctr' ? 'center' : align === 'r' ? 'right' : align === 'just' ? 'justify' : 'left';
+          const first = kid(para, 'a:r');
+          const size = (attr([first && kid(first, 'a:rPr'), ...defs].filter(Boolean), 'sz') || 1800) / 100;
+          div.style.fontSize = size + 'pt';
+          const find = t => styles.map(n => kid(n, t)).find(Boolean);
+          const gap = t => { const n = find(t); if (!n) return 0; const pts = kid(n, 'a:spcPts'); return pts ? num(pts, 'val') / 100 : size * 1.2 * num(kid(n, 'a:spcPct'), 'val') / 1e5; };
+          div.style.marginTop = gap('a:spcBef') + 'pt';
+          div.style.marginBottom = gap('a:spcAft') + 'pt';
+          const spacing = find('a:lnSpc');
+          if (spacing && kid(spacing, 'a:spcPct')) div.style.lineHeight = 1.2 * num(kid(spacing, 'a:spcPct'), 'val') / 1e5;
+          const marL = attr(styles, 'marL'), indent = +attr(styles, 'indent') || 0;
+          div.style.paddingLeft = (marL != null ? marL / 12700 : num(pp, 'lvl') * 18) + 'pt';
           const mark = styles.map(n => kid(n, 'a:buNone') || kid(n, 'a:buChar') || kid(n, 'a:buAutoNum')).find(Boolean);
-          if (mark && mark.tagName !== 'a:buNone' && one(para, 'a:t')) div.append('• ');
+          const level = num(pp, 'lvl');
+          if (mark && mark.tagName === 'a:buAutoNum' && one(para, 'a:t')) counts[level] = (counts[level] || num(mark, 'startAt') || 1) + 1;
+          else if (one(para, 'a:t')) counts[level] = 0;
+          if (mark && mark.tagName !== 'a:buNone' && one(para, 'a:t')) {
+            const n = counts[level] - 1, type = mark.getAttribute('type') || '';
+            const text = mark.tagName === 'a:buChar' ? mark.getAttribute('char') : (type.startsWith('alpha') ? String.fromCharCode((type.includes('Uc') ? 64 : 96) + n) : n) + (type.includes('ParenR') ? ')' : '.');
+            div.style.textIndent = indent / 12700 + 'pt';
+            el('span', `display:inline-block;text-indent:0;min-width:${Math.max(-indent / 12700, size)}pt`, div).textContent = text;
+          }
           for (const r of para.children) {
             if (r.tagName === 'a:br') { div.append('\n'); continue; }
             if (r.tagName !== 'a:r' && r.tagName !== 'a:fld') continue;
@@ -229,7 +260,9 @@ async function slides(zip, out) {
             if (attr(from, 'b') === '1') span.style.fontWeight = 'bold';
             if (attr(from, 'i') === '1') span.style.fontStyle = 'italic';
             const font = kid(s, 'p:style');
-            span.style.color = from.map(solid).find(Boolean) || color(one(font, 'a:fontRef')) || scheme.dk1 || '#000';
+            const face = from.map(n => kid(n, 'a:latin')).find(Boolean);
+            span.style.fontFamily = family(face ? face.getAttribute('typeface') : title ? '+mj-lt' : '+mn-lt');
+            div.style.color = span.style.color = from.map(solid).find(Boolean) || color(one(font, 'a:fontRef')) || scheme.dk1 || '#000';
           }
           if (!div.textContent) div.style.minHeight = '12pt';
         }

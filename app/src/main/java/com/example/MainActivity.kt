@@ -93,8 +93,6 @@ private data class NavDestinationItem(
 private val navDestinations = listOf(
     NavDestinationItem(Routes.CONVERT, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     NavDestinationItem(Routes.HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
-    NavDestinationItem(Routes.TERMINAL, R.string.nav_terminal, Icons.Filled.Terminal, Icons.Outlined.Terminal, "nav_terminal"),
-    NavDestinationItem(Routes.IMAGES, R.string.nav_images, Icons.Filled.Collections, Icons.Outlined.Collections, "nav_images"),
     NavDestinationItem(Routes.VIEWER, R.string.nav_viewer, Icons.Filled.Visibility, Icons.Outlined.Visibility, "nav_viewer"),
     NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 )
@@ -367,14 +365,6 @@ fun YoHydrogenApp(
                             onDeleteRecord = viewModel::deleteHistoryItem,
                             onClearAll = viewModel::clearHistory
                         )
-                    }
-
-                    composable(Routes.TERMINAL) {
-                        com.example.ui.screens.TerminalScreen(customTreeUri = options.customTreeUri)
-                    }
-
-                    composable(Routes.IMAGES) {
-                        com.example.ui.screens.ImagesScreen(customTreeUri = options.customTreeUri)
                     }
 
                     composable(Routes.VIEWER) {

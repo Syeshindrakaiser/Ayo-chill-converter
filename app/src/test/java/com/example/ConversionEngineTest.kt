@@ -235,7 +235,7 @@ class ConversionEngineTest {
                     inputSizeBytes = 1024,
                     outputSizeBytes = 256,
                     durationMs = 42,
-                    locationLabel = "Downloads/YO HYDROGEN",
+                    locationLabel = "Downloads/Ayo Converter",
                     status = ConversionRecord.STATUS_COMPLETED
                 )
             )

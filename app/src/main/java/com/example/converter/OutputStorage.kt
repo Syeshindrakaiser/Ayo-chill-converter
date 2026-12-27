@@ -15,23 +15,23 @@ import java.io.OutputStream
 /**
  * Collision-safe local output storage supporting:
  * 1. Custom SAF folder (via DocumentsContract)
- * 2. MediaStore Downloads/YO HYDROGEN (Android 10+)
- * 3. App-external Downloads/YO HYDROGEN with FileProvider URI (Android 7–9)
+ * 2. MediaStore Downloads/Ayo Converter (Android 10+)
+ * 3. App-external Downloads/Ayo Converter with FileProvider URI (Android 7–9)
  *
  * Guarantees existing files are NEVER overwritten (appends _1, _2, ...).
  */
 class OutputStorage(private val context: Context) {
 
-    private val relativeFolder = "Download/YO HYDROGEN"
+    private val relativeFolder = "Download/Ayo Converter"
 
     fun locationLabel(customTreeUri: String?, customFolderLabel: String?): String {
         if (!customTreeUri.isNullOrBlank() && !customFolderLabel.isNullOrBlank()) {
             return customFolderLabel
         }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            "Downloads/YO HYDROGEN"
+            "Downloads/Ayo Converter"
         } else {
-            "App Downloads/YO HYDROGEN"
+            "App Downloads/Ayo Converter"
         }
     }
 
@@ -75,7 +75,7 @@ class OutputStorage(private val context: Context) {
         }
 
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("Could not create output file in Downloads/YO HYDROGEN.")
+            ?: throw IOException("Could not create output file in Downloads/Ayo Converter.")
 
         var success = false
         try {
@@ -185,7 +185,7 @@ class OutputStorage(private val context: Context) {
     ): OutputFileRef {
         val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: File(context.filesDir, "downloads")
-        val targetDir = File(baseDir, "YO HYDROGEN").apply { mkdirs() }
+        val targetDir = File(baseDir, "Ayo Converter").apply { mkdirs() }
         val finalName = FileFormatUtils.uniqueFileName(stem, ext) { candidate ->
             File(targetDir, candidate).exists()
         }
