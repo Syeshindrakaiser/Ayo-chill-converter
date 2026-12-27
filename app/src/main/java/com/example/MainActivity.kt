@@ -78,7 +78,6 @@ private data class NavDestinationItem(
 )
 
 private val navDestinations = listOf(
-    NavDestinationItem(Routes.HOME, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     NavDestinationItem(Routes.CONVERT, R.string.nav_convert, Icons.Filled.SwapHoriz, Icons.Outlined.SwapHoriz, "nav_convert"),
     NavDestinationItem(Routes.HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
     NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
@@ -90,7 +89,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        )
 
         val sharedUri = extractSharedUri(intent)
 
@@ -274,7 +276,7 @@ fun YoHydrogenApp(
 
                 NavHost(
                     navController = navController,
-                    startDestination = Routes.HOME,
+                    startDestination = Routes.CONVERT,
                     modifier = Modifier.weight(1f)
                 ) {
                     composable(Routes.HOME) {

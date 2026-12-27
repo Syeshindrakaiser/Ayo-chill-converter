@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -240,7 +241,7 @@ fun ConvertScreen(
                                 enabled = !uiState.isConverting,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("convert_pick_images_button")
                             ) {
                                 Icon(
@@ -765,7 +766,7 @@ private fun ConversionFinishedCard(
                     onClick = onConvertMore,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("result_convert_more_button"),
                     shape = RoundedCornerShape(10.dp)
                 ) {

@@ -3,10 +3,10 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // YO HYDROGEN Brand Palette — Swiss Lab / Precision Document Utility
-val HydrogenTeal = Color(0xFF087F75)
-val HydrogenTealDark = Color(0xFF06665E)
+val HydrogenTeal = Color(0xFF2563EB)
+val HydrogenTealDark = Color(0xFF1D4ED8)
 val HydrogenTealLight = Color(0xFF2DD4BF)
-val HydrogenTealContainer = Color(0xFFD8F0ED)
+val HydrogenTealContainer = Color(0xFFDBEAFE)
 val HydrogenTealContainerDark = Color(0xFF0D3A37)
 
 val SlateNavy = Color(0xFF111C27)
@@ -14,11 +14,11 @@ val SlateHero = Color(0xFF152B38)
 val SlateHeroAccent = Color(0xFF1E3E4F)
 
 // Light Theme Surfaces
-val LightBackground = Color(0xFFF4F7F9)
+val LightBackground = Color(0xFFFAFAFA)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFEAF0F4)
-val LightOutline = Color(0xFFD5DFE6)
-val LightOutlineVariant = Color(0xFFE4EBF0)
+val LightSurfaceVariant = Color(0xFFF1F3F5)
+val LightOutline = Color(0xFFDADDE1)
+val LightOutlineVariant = Color(0xFFE8EAED)
 val LightOnBackground = Color(0xFF14202B)
 val LightOnSurfaceVariant = Color(0xFF5A6B7B)
 

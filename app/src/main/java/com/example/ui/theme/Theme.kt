@@ -69,7 +69,7 @@ val AppShapes = Shapes(
 
 @Composable
 fun YoHydrogenTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     // Use our intentional brand color system instead of generic dynamic wallpaper hues
