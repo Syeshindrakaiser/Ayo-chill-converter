@@ -46,6 +46,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
 private sealed class View_ {
+    class Locked(val file: File) : View_()
     class Words(val text: String) : View_()
     class Pdf(val file: File, val pages: Int) : View_()
     class Picture(val bitmap: Bitmap) : View_()
@@ -132,6 +133,26 @@ private fun raw(f: File): String {
     }
 }
 
+private fun pdf(f: File): View_ = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+    PdfRenderer(fd).use { View_.Pdf(f, it.pageCount) }
+}
+
+private fun unlock(c: Context, f: File, pass: String): View_ {
+    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(c)
+    val out = File(c.cacheDir, "unlocked.pdf")
+    com.tom_roush.pdfbox.pdmodel.PDDocument.load(f, pass).use { it.isAllSecurityToBeRemoved = true; it.save(out) }
+    return pdf(out)
+}
+
+/** Hands the APK to Android's own installer, which asks the user to confirm. */
+private fun install(c: Context) {
+    val apk = File(c.cacheDir, "viewer.apk").copyTo(File(c.cacheDir, "converted/install.apk"), true)
+    val uri = androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.fileprovider", apk)
+    c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW)
+        .setDataAndType(uri, "application/vnd.android.package-archive")
+        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
 private fun open(c: Context, uri: Uri): Pair<String, View_> {
     val name = c.contentResolver.query(uri, null, null, null, null)?.use {
         if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
@@ -142,9 +163,7 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
 
     fun zip(read: (ZipFile) -> String) = View_.Words(ZipFile(f).use(read))
     val view = when (ext) {
-        "pdf" -> ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-            PdfRenderer(fd).use { View_.Pdf(f, it.pageCount) }
-        }
+        "pdf" -> try { pdf(f) } catch (e: SecurityException) { View_.Locked(f) }
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif" -> {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.path, o)
@@ -216,6 +235,8 @@ fun ViewerScreen() {
         }
     }
 
+    LaunchedEffect(shown) { if (shown == null) File(c.cacheDir, "unlocked.pdf").delete() }
+
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         GradientHeader("Viewer", "Open PDF, Word, Excel, slides and more")
         Button(
@@ -234,11 +255,28 @@ fun ViewerScreen() {
                 Column {
                     Row(Modifier.padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(title, Modifier.weight(1f), maxLines = 1)
+                        if (title.endsWith(".apk", true)) TextButton({ install(c) }) { Text("Install") }
                         TextButton({ shown = null }) { Text("Close") }
                     }
                     val box = Modifier.fillMaxWidth().weight(1f)
                     when (val v = shown) {
                         null -> Unit
+                        is View_.Locked -> Column(box.padding(32.dp), Arrangement.Center) {
+                            var pass by remember(v) { mutableStateOf("") }
+                            var error by remember(v) { mutableStateOf<String?>(null) }
+                            Text("🔒 This PDF is locked", fontSize = 20.sp)
+                            OutlinedTextField(pass, { pass = it; error = null }, Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                label = { Text("Password") }, singleLine = true, isError = error != null,
+                                supportingText = { error?.let { Text(it) } },
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            Button({
+                                scope.launch {
+                                    try { shown = withContext(Dispatchers.IO) { unlock(c, v.file, pass) } }
+                                    catch (e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) { error = "Wrong password" }
+                                    catch (e: Exception) { error = "Cannot open: ${e.message}" }
+                                }
+                            }, Modifier.fillMaxWidth(), enabled = pass.isNotEmpty()) { Text("Unlock") }
+                        }
                         is View_.Words -> SelectionContainer(box) {
                             LazyColumn {
                                 items(v.text.ifBlank { "(no readable text)" }.lines().flatMap { it.chunked(2000).ifEmpty { listOf("") } }) {
