@@ -9,6 +9,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
 import android.content.Context
@@ -47,6 +54,7 @@ import org.w3c.dom.Element
 
 private sealed class View_ {
     class Locked(val file: File) : View_()
+    class Archive(val file: File, val names: List<String>) : View_()
     class Words(val text: String) : View_()
     class Pdf(val file: File, val pages: Int) : View_()
     class Picture(val bitmap: Bitmap) : View_()
@@ -156,7 +164,7 @@ private fun install(c: Context) {
 private fun open(c: Context, uri: Uri): Pair<String, View_> {
     val name = c.contentResolver.query(uri, null, null, null, null)?.use {
         if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
-    } ?: "file"
+    } ?: uri.lastPathSegment ?: "file"
     val ext = name.substringAfterLast('.', "").lowercase()
     val f = File(c.cacheDir, "viewer.$ext")
     c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
@@ -174,9 +182,9 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
         }
         "docx", "docm", "xlsx", "xlsm", "pptx" -> View_.Web(office(c, f, ext))
         "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
-        "zip", "apk", "jar", "epub", "aab" -> zip { z ->
-            z.entries().toList().joinToString("\n") { "${it.name}  (${it.size} bytes)" }
-        }
+        "zip", "apk", "jar", "epub", "aab" -> View_.Archive(f, ZipFile(f).use { z ->
+            z.entries().toList().filterNot { it.isDirectory }.map { it.name }
+        })
         "db", "sqlite", "sqlite3" -> View_.Words(database(f))
         "html", "htm", "svg" -> View_.Html(f.readText())
         "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac" -> View_.Media(f)
@@ -184,6 +192,66 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
         else -> View_.Words(raw(f))
     }
     return name to view
+}
+
+private fun extractAll(c: Context, a: View_.Archive): String {
+    if (android.os.Build.VERSION.SDK_INT < 29) return "Extract all needs Android 10 or newer"
+    val root = "Download/Ayo Converter/Extracted ${System.currentTimeMillis()}/"
+    ZipFile(a.file).use { z ->
+        for (name in a.names.filterNot { ".." in it.split('/') }) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name.substringAfterLast('/'))
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, root + name.substringBeforeLast('/', ""))
+            }
+            val uri = c.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+            c.contentResolver.openOutputStream(uri)!!.use { o -> z.getInputStream(z.getEntry(name)).use { it.copyTo(o) } }
+        }
+    }
+    return "Saved to $root"
+}
+
+@Composable
+private fun ArchiveList(a: View_.Archive, modifier: Modifier, openFile: (Uri) -> Unit) {
+    val c = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var dir by remember(a) { mutableStateOf("") }
+    var status by remember(a) { mutableStateOf("") }
+    fun work(job: () -> Unit) = scope.launch {
+        try { withContext(Dispatchers.IO) { job() } } catch (e: Exception) { status = "Failed: ${e.message}" }
+    }
+    val rows = a.names.filter { it.startsWith(dir) }
+        .map { val r = it.removePrefix(dir); if ('/' in r) r.substringBefore('/') + "/" else r }
+        .distinct().sortedBy { !it.endsWith("/") }
+    Column(modifier.padding(horizontal = 12.dp)) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            if (dir.isNotEmpty()) TextButton({
+                val up = dir.dropLast(1).substringBeforeLast('/', "")
+                dir = if (up.isEmpty()) "" else "$up/"
+            }) { Text("‹ Back") }
+            Text("/$dir", Modifier.weight(1f), maxLines = 1)
+            TextButton({ status = "Extracting…"; work { status = extractAll(c, a) } }) { Text("Extract all") }
+        }
+        if (status.isNotEmpty()) Text(status, fontSize = 12.sp)
+        LazyColumn {
+            items(rows) { name ->
+                Text((if (name.endsWith("/")) "📁  " else "📄  ") + name.removeSuffix("/"), Modifier.fillMaxWidth().clickable {
+                    if (name.endsWith("/")) dir += name else scope.launch {
+                        try {
+                            val out = withContext(Dispatchers.IO) {
+                                val out = File(c.cacheDir, "entry/" + File(name).name)
+                                out.parentFile!!.mkdirs()
+                                ZipFile(a.file).use { z -> z.getInputStream(z.getEntry(dir + name)).use { i -> out.outputStream().use { i.copyTo(it) } } }
+                                out
+                            }
+                            openFile(Uri.fromFile(out))
+                        } catch (e: Exception) { status = "Cannot open: ${e.message}" }
+                    }
+                    Unit
+                }.padding(vertical = 14.dp))
+                HorizontalDivider()
+            }
+        }
+    }
 }
 
 @Composable
@@ -246,21 +314,32 @@ fun ViewerScreen() {
         ) { Text("Open any file") }
     }
 
+    var full by remember { mutableStateOf(false) }
+
     if (shown != null) Dialog(
-        onDismissRequest = { shown = null },
+        onDismissRequest = { if (full) full = false else shown = null },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        LaunchedEffect(full) {
+            val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+            val bars = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            val all = androidx.core.view.WindowInsetsCompat.Type.systemBars()
+            if (full) bars.hide(all) else bars.show(all)
+        }
         MaterialTheme(colorScheme = lightColorScheme()) {
             Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color.White) {
                 Column {
-                    Row(Modifier.padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    if (!full) Row(Modifier.padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(title, Modifier.weight(1f), maxLines = 1)
                         if (title.endsWith(".apk", true)) TextButton({ install(c) }) { Text("Install") }
+                        TextButton({ full = true }) { Text("Full") }
                         TextButton({ shown = null }) { Text("Close") }
                     }
                     val box = Modifier.fillMaxWidth().weight(1f)
                     when (val v = shown) {
                         null -> Unit
+                        is View_.Archive -> ArchiveList(v, box) { show(it) }
                         is View_.Locked -> Column(box.padding(32.dp), Arrangement.Center) {
                             var pass by remember(v) { mutableStateOf("") }
                             var error by remember(v) { mutableStateOf<String?>(null) }
@@ -285,14 +364,25 @@ fun ViewerScreen() {
                             }
                         }
                         is View_.Pdf -> androidx.compose.foundation.layout.BoxWithConstraints(box.background(androidx.compose.ui.graphics.Color(0xFFE8E8E8))) {
-                            var zoom by remember(v) { mutableStateOf(1) }
+                            var zoom by remember(v) { mutableStateOf(1f) }
                             val pageWidth = maxWidth * zoom
-                            androidx.compose.foundation.layout.Box(Modifier.horizontalScroll(rememberScrollState())) {
+                            androidx.compose.foundation.layout.Box(Modifier.pointerInput(v) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    do {
+                                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (e.changes.count { it.pressed } > 1) {
+                                            zoom = (zoom * e.calculateZoom()).coerceIn(1f, 5f)
+                                            e.changes.forEach { it.consume() }
+                                        }
+                                    } while (e.changes.any { it.pressed })
+                                }
+                            }.horizontalScroll(rememberScrollState())) {
                                 LazyColumn(Modifier.width(pageWidth).fillMaxHeight(), contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items((0 until v.pages).toList()) { PdfPage(v.file, it) }
                                 }
                             }
-                            Button({ zoom = zoom % 3 + 1 }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Zoom ${zoom}x") }
+                            if (zoom > 1f) Button({ zoom = 1f }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
                         }
                         is View_.Picture -> Image(v.bitmap.asImageBitmap(), title, box)
                         is View_.Html -> HtmlChoice(v.text, box)
