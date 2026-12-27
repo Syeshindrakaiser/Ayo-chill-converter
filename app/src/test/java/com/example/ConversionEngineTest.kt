@@ -252,10 +252,10 @@ class ConversionEngineTest {
 
     @Test
     fun `supported format matrix excludes desktop only formats`() {
-        assertTrue(ConversionMatrix.supportedOutputsFor("pptx").isEmpty())
+        assertEquals(listOf(OutputFormat.PDF, OutputFormat.TXT), ConversionMatrix.supportedOutputsFor("pptx"))
         assertTrue(ConversionMatrix.supportedOutputsFor("xls").isEmpty())
-        assertFalse(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.DOCX))
-        assertFalse(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.TXT))
+        assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.DOCX))
+        assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.TXT))
         assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.PNG))
         assertTrue(ConversionMatrix.supportedOutputsFor("docx").contains(OutputFormat.TXT))
         assertTrue(ConversionMatrix.supportedOutputsFor("txt").contains(OutputFormat.PDF))

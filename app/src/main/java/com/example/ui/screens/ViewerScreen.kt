@@ -19,6 +19,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.*
@@ -181,6 +184,8 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
             BitmapFactory.decodeFile(f.path, o)?.let { View_.Picture(it) } ?: View_.Words(raw(f))
         }
         "docx", "docm", "xlsx", "xlsm", "pptx" -> View_.Web(office(c, f, ext))
+        "xls" -> View_.Web(xls(c, f))
+        "doc", "ppt" -> View_.Words("Old .$ext files can't be previewed. Save it as .${ext}x, then open it again.")
         "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
         "zip", "apk", "jar", "epub", "aab" -> View_.Archive(f, ZipFile(f).use { z ->
             z.entries().toList().filterNot { it.isDirectory }.map { it.name }
@@ -197,6 +202,9 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
 private fun extractAll(c: Context, a: View_.Archive): String {
     if (android.os.Build.VERSION.SDK_INT < 29) return "Extract all needs Android 10 or newer"
     val root = "Download/Ayo Converter/Extracted ${System.currentTimeMillis()}/"
+    if (a.names.size > 10_000) return "Not extracted: more than 10,000 files"
+    var total = 0L
+    val buffer = ByteArray(65536)
     ZipFile(a.file).use { z ->
         for (name in a.names.filterNot { ".." in it.split('/') }) {
             val values = android.content.ContentValues().apply {
@@ -204,7 +212,20 @@ private fun extractAll(c: Context, a: View_.Archive): String {
                 put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, root + name.substringBeforeLast('/', ""))
             }
             val uri = c.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
-            c.contentResolver.openOutputStream(uri)!!.use { o -> z.getInputStream(z.getEntry(name)).use { it.copyTo(o) } }
+            c.contentResolver.openOutputStream(uri)!!.use { o ->
+                z.getInputStream(z.getEntry(name)).use { input ->
+                    while (total <= 1L shl 30) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        o.write(buffer, 0, n)
+                    }
+                }
+            }
+            if (total > 1L shl 30) {
+                c.contentResolver.delete(uri, null, null)
+                return "Stopped at 1 GB. Not all files were extracted"
+            }
         }
     }
     return "Saved to $root"
@@ -278,6 +299,20 @@ private fun PdfPage(file: File, index: Int) {
 }
 
 @Composable
+private fun ViewerBar(title: String, actions: @Composable RowScope.() -> Unit) {
+    Surface(color = androidx.compose.ui.graphics.Color.White, shadowElevation = 3.dp) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(title.substringAfterLast('.', "file").take(4).uppercase(),
+                Modifier.clip(RoundedCornerShape(10.dp)).background(AyoGradient).padding(horizontal = 8.dp, vertical = 10.dp),
+                color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
+            Text(title, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            actions()
+        }
+    }
+}
+
+@Composable
 fun ViewerScreen() {
     val c = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
@@ -312,6 +347,7 @@ fun ViewerScreen() {
             Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(14.dp)).background(AyoGradient),
             colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
         ) { Text("Open any file") }
+        if (title == "Opening…") LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 
     var full by remember { mutableStateOf(false) }
@@ -328,15 +364,20 @@ fun ViewerScreen() {
             if (full) bars.hide(all) else bars.show(all)
         }
         MaterialTheme(colorScheme = lightColorScheme()) {
-            Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color.White) {
+            Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color(0xFFE8E8E8)) {
                 Column {
-                    if (!full) Row(Modifier.padding(start = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(title, Modifier.weight(1f), maxLines = 1)
+                    if (!full) ViewerBar(title) {
                         if (title.endsWith(".apk", true)) TextButton({ install(c) }) { Text("Install") }
                         TextButton({ full = true }) { Text("Full") }
                         TextButton({ shown = null }) { Text("Close") }
                     }
+                    val enter = remember { Animatable(0f) }
+                    LaunchedEffect(shown) { enter.snapTo(0f); enter.animateTo(1f, tween(350)) }
                     val box = Modifier.fillMaxWidth().weight(1f)
+                        .graphicsLayer { alpha = enter.value; translationY = (1f - enter.value) * 48.dp.toPx() }
+                        .padding(if (full) 0.dp else 8.dp)
+                        .clip(RoundedCornerShape(if (full) 0.dp else 14.dp))
+                        .background(androidx.compose.ui.graphics.Color.White)
                     when (val v = shown) {
                         null -> Unit
                         is View_.Archive -> ArchiveList(v, box) { show(it) }
@@ -357,7 +398,7 @@ fun ViewerScreen() {
                             }, Modifier.fillMaxWidth(), enabled = pass.isNotEmpty()) { Text("Unlock") }
                         }
                         is View_.Words -> SelectionContainer(box) {
-                            LazyColumn {
+                            LazyColumn(contentPadding = PaddingValues(12.dp)) {
                                 items(v.text.ifBlank { "(no readable text)" }.lines().flatMap { it.chunked(2000).ifEmpty { listOf("") } }) {
                                     Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                                 }

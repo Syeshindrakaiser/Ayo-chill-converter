@@ -32,6 +32,28 @@ fun office(c: Context, file: File, ext: String): File {
     return page
 }
 
+// Legacy Excel, read by the bundled SheetJS. Cells are set as text, never as HTML.
+fun xls(c: Context, file: File): File {
+    val js = c.assets.open("sheetjs.js").bufferedReader().use { it.readText() }
+    val data = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+    val show = """try {
+        const b = XLSX.read('DATA', {type: 'base64'});
+        for (const n of b.SheetNames) {
+            document.body.appendChild(document.createElement('h3')).textContent = n;
+            const t = document.body.appendChild(document.createElement('table'));
+            for (const r of XLSX.utils.sheet_to_json(b.Sheets[n], {header: 1, raw: false, defval: ''}).slice(0, 3000)) {
+                const tr = t.insertRow();
+                for (const v of r) tr.insertCell().textContent = v;
+            }
+        }
+    } catch (e) { document.body.textContent = 'Cannot open: ' + e.message; }""".replace("DATA", data)
+    return File(c.cacheDir, "xls.html").apply {
+        writeText("<meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>" +
+            "<style>body{font:14px sans-serif}table{border-collapse:collapse}td{border:1px solid #d5d8dd;padding:6px 10px;white-space:nowrap}</style><body>" +
+            "<script>" + js + "</script><script>" + show + "</script>")
+    }
+}
+
 @Composable
 fun WebBox(modifier: Modifier, script: Boolean, load: WebView.() -> Unit) {
     AndroidView(
