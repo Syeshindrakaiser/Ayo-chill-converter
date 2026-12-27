@@ -2,7 +2,7 @@ async function show(b64, ext) {
   const out = document.getElementById('out');
   try {
     const zip = await JSZip.loadAsync(b64, {base64: true});
-    if (ext.startsWith('doc')) { await docx.renderAsync(await zip.generateAsync({type: 'blob'}), out, null, {inWrapper: true, experimental: true}); fitPages(out); }
+    if (ext.startsWith('doc')) { await wordFix(zip); await docx.renderAsync(await zip.generateAsync({type: 'blob'}), out, null, {inWrapper: true, experimental: true}); await paginate(out); await groupArt(zip, out); fitPages(out); }
     else if (ext.startsWith('xls')) await sheets(zip, out);
     else await slides(zip, out);
   } catch (e) { out.textContent = 'Cannot display: ' + e.message; }
@@ -319,4 +319,87 @@ function pager(out, W, H) {
   addEventListener('touchend', e => { if (!scroll && x0 !== null && (!window.visualViewport || visualViewport.scale < 1.05)) { const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60) show(at + (d < 0 ? 1 : -1)); } });
   onScreenChange(() => show(at));
   show(0);
+}
+
+// Wide floating pictures squeeze text into a one-letter column: put them behind the text or on their own line
+async function wordFix(zip) {
+  const f = zip.file('word/document.xml'); if (!f) return;
+  zip.file('word/document.xml', (await f.async('string')).replace(/<wp:anchor [\s\S]*?<\/wp:anchor>/g, a => {
+    if (+(a.match(/<wp:extent cx="(\d+)"/) || [0, 0])[1] < 3500000) return a;
+    const behind = /<wp:positionV[^>]*>\s*<wp:posOffset>-/.test(a);
+    const b = a.replace(/<wp:wrap(Square|Tight|Through)\b[^>]*?(\/>|>[\s\S]*?<\/wp:wrap\1>)/, behind ? '<wp:wrapNone/>' : '<wp:wrapTopAndBottom/>');
+    return behind ? b.replace('behindDoc="0"', 'behindDoc="1"') : b;
+  }));
+}
+
+// docx.js only breaks at saved page breaks, so split long pages and repeat the header and footer
+async function paginate(out) {
+  for (const e of out.querySelectorAll('[style*="font-family"]')) if (!/serif|mono|var\(/.test(e.style.fontFamily)) e.style.fontFamily += ', Arial, sans-serif';
+  await Promise.all([...out.querySelectorAll('img')].map(i => i.decode().catch(() => {})));
+  for (const page of [...out.querySelectorAll('section.docx')]) {
+    const art = page.querySelector(':scope > article'); if (!art) continue;
+    const cs = getComputedStyle(page), max = parseFloat(cs.minHeight) - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    if (!(max > 100) || art.offsetHeight <= max) continue;
+    const blocks = [...art.children]; art.textContent = '';
+    const blank = page.cloneNode(true);
+    let box = art, last = page;
+    const next = () => { const n = blank.cloneNode(true); last.after(n); last = n; box = n.querySelector(':scope > article'); };
+    const add = block => {
+      box.append(block);
+      if (box.offsetHeight <= max) return;
+      if (block.tagName === 'TABLE' && block.rows.length > 1) {
+        const rest = block.cloneNode(false), cols = block.querySelector('colgroup');
+        if (cols) rest.append(cols.cloneNode(true));
+        while (box.offsetHeight > max && block.rows.length > 1) rest.insertBefore(block.rows[block.rows.length - 1], rest.rows[0] || null);
+        if (rest.rows.length) { next(); add(rest); }
+      } else if (box.children.length > 1) { next(); add(block); }
+    };
+    blocks.forEach(add);
+  }
+}
+
+// Grouped letterheads (logos, bars, text boxes) are skipped by docx.js, so draw them on every page
+async function groupArt(zip, out) {
+  const read = async n => zip.file(n) ? new DOMParser().parseFromString(await zip.file(n).async('string'), 'application/xml') : null;
+  const all = (n, t) => n ? [...n.getElementsByTagName(t)] : [], one = (n, t) => all(n, t)[0];
+  const num = (n, a) => +((n && n.getAttribute(a)) || 0);
+  const doc = await read('word/document.xml'), rels = await read('word/_rels/document.xml.rels');
+  for (const kind of ['header', 'footer']) {
+    const ref = all(doc, `w:${kind}Reference`).find(r => r.getAttribute('w:type') === 'default'); if (!ref) continue;
+    const name = all(rels, 'Relationship').find(r => r.getAttribute('Id') === ref.getAttribute('r:id')).getAttribute('Target');
+    const part = await read('word/' + name), links = await read(`word/_rels/${name}.rels`);
+    for (const anchor of all(part, 'wp:anchor')) {
+      const group = one(anchor, 'wpg:wgp'); if (!group) continue;
+      const at = t => +((one(one(anchor, t), 'wp:posOffset') || {}).textContent || 0);
+      const gx = one(one(group, 'wpg:grpSpPr'), 'a:xfrm'), co = one(gx, 'a:chOff'), ce = one(gx, 'a:chExt'), ge = one(gx, 'a:ext');
+      const sx = num(ge, 'cx') / num(ce, 'cx') || 1, sy = num(ge, 'cy') / num(ce, 'cy') || 1;
+      for (const item of group.children) {
+        const xf = one(item, 'a:xfrm'); if (!xf || item.localName === 'grpSpPr') continue;
+        const o = one(xf, 'a:off'), e = one(xf, 'a:ext'), el = document.createElement('div');
+        el.style.cssText = `position:absolute;overflow:hidden;line-height:1.15;white-space:nowrap;left:${(at('wp:positionH') + (num(o, 'x') - num(co, 'x')) * sx) / 12700}pt;top:${(at('wp:positionV') + (num(o, 'y') - num(co, 'y')) * sy) / 12700}pt;width:${num(e, 'cx') * sx / 12700}pt;height:${num(e, 'cy') * sy / 12700}pt`;
+        const blip = one(item, 'a:blip'), shape = one(item, 'wps:spPr');
+        if (blip) {
+          const rel = all(links, 'Relationship').find(r => r.getAttribute('Id') === blip.getAttribute('r:embed'));
+          const img = document.createElement('img'), path = 'word/' + rel.getAttribute('Target');
+          img.src = `data:image/${path.endsWith('png') ? 'png' : 'jpeg'};base64,` + await zip.file(path).async('base64');
+          img.style.cssText = 'width:100%;height:100%';
+          el.append(img);
+        }
+        const fill = shape && [...shape.children].find(c => c.localName === 'solidFill');
+        if (fill && one(fill, 'a:srgbClr')) el.style.background = '#' + one(fill, 'a:srgbClr').getAttribute('val');
+        for (const p of all(one(item, 'w:txbxContent'), 'w:p')) {
+          const line = document.createElement('div');
+          for (const r of all(p, 'w:r')) {
+            const span = document.createElement('span'), color = one(r, 'w:color');
+            span.textContent = all(r, 'w:t').map(t => t.textContent).join('');
+            span.style.cssText = `font:${one(r, 'w:b') ? 'bold ' : ''}${num(one(r, 'w:sz'), 'w:val') / 2 || 11}pt Carlito,Calibri,Arial,sans-serif;white-space:pre`;
+            if (color) span.style.color = '#' + color.getAttribute('w:val');
+            line.append(span);
+          }
+          el.append(line);
+        }
+        for (const page of out.querySelectorAll('section.docx')) { page.style.position = 'relative'; page.append(el.cloneNode(true)); }
+      }
+    }
+  }
 }
