@@ -200,7 +200,7 @@ internal fun ZipHeader(archive: Any, count: Int, progress: Float?) {
 /** Squared icon button for the viewer bar and the ZIP path row. */
 @Composable
 internal fun TileButton(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit) {
-    IconButton(onClick, Modifier.padding(horizontal = 4.dp).size(42.dp).clip(RoundedCornerShape(12.dp))
+    IconButton(onClick, Modifier.padding(horizontal = 3.dp).size(34.dp).clip(RoundedCornerShape(12.dp))
         .background(tint.copy(alpha = 0.12f))) {
         Icon(icon, label, tint = tint)
     }

@@ -322,9 +322,9 @@ private fun PdfPage(file: File, index: Int) {
 @Composable
 private fun ViewerBar(title: String, actions: @Composable RowScope.() -> Unit) {
     Surface(color = androidx.compose.ui.graphics.Color.White, shadowElevation = 3.dp) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text(title.substringAfterLast('.', "file").take(4).uppercase(),
-                Modifier.clip(RoundedCornerShape(10.dp)).background(AyoGradient).padding(horizontal = 8.dp, vertical = 10.dp),
+                Modifier.clip(RoundedCornerShape(10.dp)).background(AyoGradient).padding(horizontal = 6.dp, vertical = 4.dp),
                 color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
             Text(title, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)

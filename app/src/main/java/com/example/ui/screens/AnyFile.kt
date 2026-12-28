@@ -1,5 +1,21 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -120,11 +136,22 @@ private fun highlight(line: String, terms: List<String>): AnnotatedString = buil
 }
 
 @Composable
+private fun PadChip(label: String, on: Boolean = false, click: () -> Unit) {
+    Text(label,
+        Modifier.padding(end = 6.dp).clip(RoundedCornerShape(8.dp))
+            .background(if (on) Color(0xFF5B4BE0) else Color(0xFFEDEAF6))
+            .clickable(onClick = click).padding(horizontal = 10.dp, vertical = 6.dp),
+        color = if (on) Color.White else Color(0xFF4A3F8F), fontSize = 12.sp, maxLines = 1)
+}
+
+@Composable
 internal fun TextPad(text: String, modifier: Modifier) {
     val lines = remember(text) { text.split('\n').flatMap { it.chunked(2000).ifEmpty { listOf("") } } }
-    var size by remember { mutableStateOf(13) }
+    var zoom by remember { mutableStateOf(1f) }
+    var panX by remember { mutableStateOf(0f) }
     var wrap by remember { mutableStateOf(true) }
     var only by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf("") }
     val clip = LocalClipboardManager.current
     // Pins are saved, so they stay until they are removed
@@ -134,43 +161,96 @@ internal fun TextPad(text: String, modifier: Modifier) {
         pins = list
         prefs.edit().putString("list", list.joinToString("\n")).apply()
     }
-    val typed = find.trim()
+    val typed = if (search) find.trim() else ""
     val terms = if (typed.isEmpty() || pins.any { it.equals(typed, true) }) pins else pins + typed
     val found = remember(lines, terms, only) {
         lines.withIndex().filter { line -> !only || terms.isEmpty() || terms.any { line.value.contains(it, true) } }
     }
     Column(modifier.background(Color.White)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp)) {
-            AyoTextButton({ wrap = !wrap }) { Text(if (wrap) "No wrap" else "Wrap") }
-            AyoTextButton({ size = maxOf(9, size - 2) }) { Text("A-") }
-            AyoTextButton({ size = minOf(27, size + 2) }) { Text("A+") }
-            AyoTextButton({ only = !only }) { Text(if (only) "All lines" else "Matches only") }
-            AyoTextButton({ clip.setText(AnnotatedString(text.take(200_000))) }) { Text("Copy") }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
+            PadChip("\uD83D\uDD0D Find", search) { search = !search }
+            PadChip("Wrap", wrap) { wrap = !wrap; panX = 0f }
+            PadChip("Matches", only) { only = !only }
+            PadChip("Copy") { clip.setText(AnnotatedString(text.take(200_000))) }
+            if (zoom != 1f) PadChip("${(zoom * 100).toInt()}% reset") { zoom = 1f; panX = 0f }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(find, { find = it.replace("\n", "") }, Modifier.weight(1f),
-                placeholder = { Text("Find in file") }, singleLine = true, shape = AyoShape)
-            AyoButton({
-                if (pins.none { it.equals(typed, true) }) save(pins + typed)
-                find = ""
-            }, Modifier.padding(start = 8.dp), enabled = typed.isNotEmpty()) { Text("\uD83D\uDCCD Pin") }
-        }
-        if (pins.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp)) {
-            pins.forEachIndexed { n, pin ->
-                Text("\u2715  $pin",
-                    Modifier.padding(end = 8.dp).clip(RoundedCornerShape(10.dp))
-                        .background(PinColors[n % PinColors.size]).clickable { save(pins - pin) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    color = Color.White, fontWeight = FontWeight.Bold)
+        if (search) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicTextField(find, { find = it.replace("\n", "") },
+                Modifier.weight(1f).padding(end = 6.dp).clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFF1F1F4)).padding(horizontal = 10.dp, vertical = 7.dp),
+                singleLine = true, textStyle = TextStyle(fontSize = 14.sp, color = Color.Black),
+                decorationBox = { field ->
+                    Box {
+                        if (find.isEmpty()) Text("Find in file", color = Color.Gray, fontSize = 14.sp)
+                        field()
+                    }
+                })
+            PadChip("\uD83D\uDCCD Pin", typed.isNotEmpty()) {
+                if (typed.isNotEmpty()) {
+                    if (pins.none { it.equals(typed, true) }) save(pins + typed)
+                    find = ""
+                }
             }
         }
+        if (pins.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp)) {
+            pins.forEachIndexed { n, pin ->
+                Text("\u2715 $pin",
+                    Modifier.padding(end = 6.dp).clip(RoundedCornerShape(8.dp))
+                        .background(PinColors[n % PinColors.size]).clickable { save(pins - pin) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+        val list = rememberLazyListState()
         val side = rememberScrollState()
-        SelectionContainer {
-            LazyColumn(if (wrap) Modifier.fillMaxSize() else Modifier.fillMaxSize().horizontalScroll(side)) {
-                items(found) { (i, line) ->
-                    Row(Modifier.padding(horizontal = 6.dp)) {
-                        Text("${i + 1}", Modifier.width(44.dp), color = Color.Gray, fontSize = size.sp, fontFamily = FontFamily.Monospace)
-                        Text(highlight(line, terms), fontSize = size.sp, fontFamily = FontFamily.Monospace, softWrap = wrap)
+        val numberWidth = ((lines.size.toString().length * 8 + 8) * LocalDensity.current.fontScale).dp
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // Zooming in magnifies the page, zooming out fits more text in
+            val screen = constraints.maxWidth.toFloat()
+            val room = if (wrap) (screen * (zoom - 1f)).coerceAtLeast(0f) else 0f
+            val pageWidth = maxWidth * maxOf(zoom, 1f)
+            val across = rememberScrollableState { d ->
+                val old = panX
+                val limit = if (wrap) (screen * (zoom - 1f)).coerceAtLeast(0f) else 0f
+                panX = (old - d).coerceIn(0f, limit)
+                old - panX
+            }
+            Box(Modifier.fillMaxSize().pointerInput(wrap) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    do {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        if (e.changes.count { it.pressed && it.previousPressed } > 1) {
+                            val z = (zoom * e.calculateZoom()).coerceIn(0.4f, 5f)
+                            val f = z / zoom
+                            val mid = e.calculateCentroid(useCurrent = false)
+                            val move = e.calculatePan()
+                            zoom = z
+                            panX = ((panX + mid.x) * f - mid.x - move.x)
+                                .coerceIn(0f, (size.width * (z - 1f)).coerceAtLeast(0f))
+                            val y = (list.firstVisibleItemScrollOffset + mid.y) * f - mid.y - move.y
+                            list.requestScrollToItem(list.firstVisibleItemIndex, y.toInt())
+                            e.changes.forEach { it.consume() }
+                        }
+                    } while (e.changes.any { it.pressed })
+                }
+            }.scrollable(across, Orientation.Horizontal, enabled = wrap).clipToBounds()) {
+                SelectionContainer {
+                    LazyColumn(
+                        if (wrap) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(pageWidth)
+                            .fillMaxHeight().offset { IntOffset(-panX.coerceIn(0f, room).toInt(), 0) }
+                        else Modifier.fillMaxSize().horizontalScroll(side),
+                        state = list
+                    ) {
+                        items(found) { (i, line) ->
+                            Row(Modifier.padding(horizontal = 4.dp)) {
+                                Text("${i + 1}", Modifier.width(numberWidth * zoom), color = Color.Gray,
+                                    fontSize = (11 * zoom).sp, lineHeight = (18 * zoom).sp,
+                                    fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+                                Text(highlight(line, terms), fontSize = (13 * zoom).sp, lineHeight = (18 * zoom).sp,
+                                    fontFamily = FontFamily.Monospace, softWrap = wrap)
+                            }
+                        }
                     }
                 }
             }
