@@ -16,20 +16,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/** One tab for the converters and the image tools. */
+private enum class ToolsTab(val label: String) {
+    CONVERTERS("Converters"), IMAGES("Images"), RESCUE("Rescue")
+}
+
+/** One tab row for converters, image tools, and the offline File Rescue engine. */
 @Composable
 fun ToolsScreen(customTreeUri: String?) {
-    var images by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(ToolsTab.CONVERTERS) }
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(selected = !images, onClick = { images = false }, label = { Text("Converters") })
-            FilterChip(selected = images, onClick = { images = true }, label = { Text("Images") })
+            FilterChip(selected = tab == ToolsTab.CONVERTERS, onClick = { tab = ToolsTab.CONVERTERS },
+                label = { Text(ToolsTab.CONVERTERS.label) })
+            FilterChip(selected = tab == ToolsTab.IMAGES, onClick = { tab = ToolsTab.IMAGES },
+                label = { Text(ToolsTab.IMAGES.label) })
+            FilterChip(selected = tab == ToolsTab.RESCUE, onClick = { tab = ToolsTab.RESCUE },
+                label = { Text(ToolsTab.RESCUE.label) })
         }
         Column(Modifier.weight(1f)) {
-            if (images) ImagesScreen(customTreeUri) else TerminalScreen(customTreeUri)
+            when (tab) {
+                ToolsTab.CONVERTERS -> TerminalScreen(customTreeUri)
+                ToolsTab.IMAGES -> ImagesScreen(customTreeUri)
+                ToolsTab.RESCUE -> RescueScreen(customTreeUri)
+            }
         }
     }
 }
