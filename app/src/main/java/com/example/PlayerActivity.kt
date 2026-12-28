@@ -55,6 +55,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
@@ -102,16 +103,15 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
         ExoPlayer.Builder(context, renderers).build().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
+            setSeekParameters(SeekParameters.CLOSEST_SYNC)
             setMediaItems(tracks.map { MediaItem.fromUri(it.uri) })
             prepare()
             play()
         }
     }
     var index by remember { mutableIntStateOf(0) }
-    var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(true) }
-    var seek by remember { mutableStateOf<Float?>(null) }
     var speed by remember { mutableFloatStateOf(1f) }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -146,7 +146,6 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
     LaunchedEffect(player) {
         while (true) {
             index = player.currentMediaItemIndex
-            position = player.currentPosition
             duration = player.duration.coerceAtLeast(0L)
             playing = player.isPlaying
             art = player.mediaMetadata.artworkData
@@ -214,24 +213,7 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
                     Text(title ?: current.name, color = Color.White, fontSize = 18.sp, maxLines = 1,
                         overflow = TextOverflow.Clip, modifier = Modifier.basicMarquee())
                     if (artist.isNotEmpty()) Text(artist, color = Color.White, fontSize = 12.sp)
-                    Slider(
-                        value = seek ?: position.toFloat(),
-                        valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                        onValueChange = { seek = it },
-                        onValueChangeFinished = { seek?.let { player.seekTo(it.toLong()) }; seek = null },
-                        thumb = { Box(Modifier.size(12.dp).background(Color.White, CircleShape)) },
-                        track = {
-                            val done = ((seek ?: position.toFloat()) / duration.coerceAtLeast(1L)).coerceIn(0f, 1f)
-                            Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.35f), CircleShape)) {
-                                Box(Modifier.fillMaxWidth(done).height(3.dp).background(Color.White, CircleShape))
-                            }
-                        }
-                    )
-                    Row {
-                        Text(time(position), color = Color.White, fontSize = 12.sp)
-                        Spacer(Modifier.weight(1f))
-                        Text(time(duration), color = Color.White, fontSize = 12.sp)
-                    }
+                    SeekBar(player, duration)
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                         PlayerButton(Icons.Filled.SkipPrevious, "Previous") { player.seekToPrevious() }
                         FilledIconButton(
@@ -272,6 +254,42 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
         )
+    }
+}
+
+/** Only this part redraws while audio or video plays. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SeekBar(player: ExoPlayer, duration: Long) {
+    var position by remember { mutableLongStateOf(player.currentPosition) }
+    var seek by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(player) {
+        while (true) {
+            position = player.currentPosition
+            delay(if (player.isPlaying) 50L else 200L)
+        }
+    }
+    val length = duration.coerceAtLeast(1L).toFloat()
+    Slider(
+        value = (seek ?: position.toFloat()).coerceIn(0f, length),
+        valueRange = 0f..length,
+        onValueChange = { seek = it },
+        onValueChangeFinished = {
+            seek?.let { player.seekTo(it.toLong()); position = it.toLong() }
+            seek = null
+        },
+        thumb = { Box(Modifier.size(12.dp).background(Color.White, CircleShape)) },
+        track = {
+            val done = ((seek ?: position.toFloat()) / length).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.35f), CircleShape)) {
+                Box(Modifier.fillMaxWidth(done).height(3.dp).background(Color.White, CircleShape))
+            }
+        }
+    )
+    Row {
+        Text(time(seek?.toLong() ?: position), color = Color.White, fontSize = 12.sp)
+        Spacer(Modifier.weight(1f))
+        Text(time(duration), color = Color.White, fontSize = 12.sp)
     }
 }
 
