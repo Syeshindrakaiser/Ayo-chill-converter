@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import android.content.Context
 import android.content.Intent
 import android.webkit.MimeTypeMap
@@ -96,30 +102,75 @@ internal fun repack(c: Context, f: File, name: String): File {
     return out
 }
 
+private val PinColors = listOf(Color(0xFFC62828), Color(0xFF1565C0), Color(0xFF2E7D32),
+    Color(0xFF6A1B9A), Color(0xFFD84315), Color(0xFF00838F))
+
+/** Every match of every term gets bold, colored text. */
+private fun highlight(line: String, terms: List<String>): AnnotatedString = buildAnnotatedString {
+    append(line)
+    terms.forEachIndexed { n, term ->
+        val color = PinColors[n % PinColors.size]
+        var at = line.indexOf(term, ignoreCase = true)
+        while (at >= 0) {
+            addStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold, background = color.copy(alpha = 0.15f)),
+                at, at + term.length)
+            at = line.indexOf(term, at + term.length, ignoreCase = true)
+        }
+    }
+}
+
 @Composable
 internal fun TextPad(text: String, modifier: Modifier) {
     val lines = remember(text) { text.split('\n').flatMap { it.chunked(2000).ifEmpty { listOf("") } } }
     var size by remember { mutableStateOf(13) }
     var wrap by remember { mutableStateOf(true) }
+    var only by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf("") }
     val clip = LocalClipboardManager.current
-    val found = remember(lines, find) { lines.withIndex().filter { it.value.contains(find, true) } }
+    // Pins are saved, so they stay until they are removed
+    val prefs = LocalContext.current.getSharedPreferences("pins", Context.MODE_PRIVATE)
+    var pins by remember { mutableStateOf(prefs.getString("list", "").orEmpty().split('\n').filter { it.isNotEmpty() }) }
+    fun save(list: List<String>) {
+        pins = list
+        prefs.edit().putString("list", list.joinToString("\n")).apply()
+    }
+    val typed = find.trim()
+    val terms = if (typed.isEmpty() || pins.any { it.equals(typed, true) }) pins else pins + typed
+    val found = remember(lines, terms, only) {
+        lines.withIndex().filter { line -> !only || terms.isEmpty() || terms.any { line.value.contains(it, true) } }
+    }
     Column(modifier.background(Color.White)) {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp)) {
             AyoTextButton({ wrap = !wrap }) { Text(if (wrap) "No wrap" else "Wrap") }
             AyoTextButton({ size = maxOf(9, size - 2) }) { Text("A-") }
             AyoTextButton({ size = minOf(27, size + 2) }) { Text("A+") }
+            AyoTextButton({ only = !only }) { Text(if (only) "All lines" else "Matches only") }
             AyoTextButton({ clip.setText(AnnotatedString(text.take(200_000))) }) { Text("Copy") }
         }
-        OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            placeholder = { Text("Find in file") }, singleLine = true, shape = AyoShape)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(find, { find = it.replace("\n", "") }, Modifier.weight(1f),
+                placeholder = { Text("Find in file") }, singleLine = true, shape = AyoShape)
+            AyoButton({
+                if (pins.none { it.equals(typed, true) }) save(pins + typed)
+                find = ""
+            }, Modifier.padding(start = 8.dp), enabled = typed.isNotEmpty()) { Text("\uD83D\uDCCD Pin") }
+        }
+        if (pins.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp)) {
+            pins.forEachIndexed { n, pin ->
+                Text("\u2715  $pin",
+                    Modifier.padding(end = 8.dp).clip(RoundedCornerShape(10.dp))
+                        .background(PinColors[n % PinColors.size]).clickable { save(pins - pin) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
         val side = rememberScrollState()
         SelectionContainer {
             LazyColumn(if (wrap) Modifier.fillMaxSize() else Modifier.fillMaxSize().horizontalScroll(side)) {
                 items(found) { (i, line) ->
                     Row(Modifier.padding(horizontal = 6.dp)) {
                         Text("${i + 1}", Modifier.width(44.dp), color = Color.Gray, fontSize = size.sp, fontFamily = FontFamily.Monospace)
-                        Text(line, fontSize = size.sp, fontFamily = FontFamily.Monospace, softWrap = wrap)
+                        Text(highlight(line, terms), fontSize = size.sp, fontFamily = FontFamily.Monospace, softWrap = wrap)
                     }
                 }
             }
