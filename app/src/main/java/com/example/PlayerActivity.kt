@@ -65,8 +65,10 @@ private fun track(c: Context, uri: Uri): Track {
     val name = runCatching {
         c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull() ?: uri.lastPathSegment ?: "file"
-    val mime = c.contentResolver.getType(uri)
+    val declared = c.contentResolver.getType(uri)
         ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()) ?: ""
+    // No extension means no type, so read the first bytes instead
+    val mime = if (declared.isEmpty() || declared == "application/octet-stream") sniffMedia(c, uri) ?: declared else declared
     return Track(uri, name, mime)
 }
 

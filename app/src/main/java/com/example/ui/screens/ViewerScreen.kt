@@ -171,12 +171,12 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
     val name = c.contentResolver.query(uri, null, null, null, null)?.use {
         if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
     } ?: uri.lastPathSegment ?: "file"
-    val ext = name.substringAfterLast('.', "").lowercase()
-    val f = File(c.cacheDir, "viewer.$ext")
+    val declared = name.substringAfterLast('.', "").lowercase()
+    val f = File(c.cacheDir, "viewer.$declared")
     c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
 
     fun zip(read: (ZipFile) -> String) = View_.Words(ZipFile(f).use(read))
-    val view = when (ext) {
+    fun view(ext: String): View_ = when (ext) {
         "pdf" -> try { pdf(f) } catch (e: SecurityException) { View_.Locked(f) }
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "ico", "avif", "dng", "cr2", "nef", "arw" -> {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -191,7 +191,7 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
         "doc", "ppt" -> View_.Other(f)
         "rtf" -> View_.Words(stripRtf(readPad(f)))
         "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lzma", "tlz", "lz4", "z", "taz", "deb" -> {
-            val packed = repack(c, f, name)
+            val packed = repack(c, f, if (name.endsWith(".$ext", true)) name else "$name.$ext")
             View_.Archive(packed, ZipFile(packed).use { z -> z.entries().toList().map { it.name } })
         }
         "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
@@ -203,9 +203,11 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
         "html", "htm", "svg" -> View_.Html(f.readText())
         "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus", "oga", "mid", "midi", "amr", "mka", "m4v", "mov", "3g2", "mpg", "mpeg", "avi", "flv", "wmv" -> View_.Media(f)
         "csv", "tsv" -> View_.Web(csvPage(c.cacheDir, raw(f), ext))
-        else -> if (isText(f)) View_.Words(readPad(f)) else View_.Other(f)
+        // No extension, or one we don't know: go by what is inside
+        else -> com.example.sniff(f)?.takeIf { it != ext }?.let { view(it) }
+            ?: if (isText(f)) View_.Words(readPad(f)) else View_.Other(f)
     }
-    return name to view
+    return name to view(declared)
 }
 
 private fun extractAll(c: Context, a: View_.Archive, done: (Float) -> Unit): String {
