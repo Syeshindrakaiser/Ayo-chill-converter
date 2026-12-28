@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoButton
 import com.example.ui.components.GradientHeader
 import com.example.ui.components.AyoGradient
 import androidx.compose.ui.draw.clip
@@ -45,6 +46,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -243,30 +248,30 @@ private fun ArchiveList(a: View_.Archive, modifier: Modifier, openFile: (Uri) ->
         .distinct().sortedBy { !it.endsWith("/") }
     Column(modifier.padding(horizontal = 12.dp)) {
         ZipHeader(a, a.names.size, progress)
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            if (dir.isNotEmpty()) TextButton({
+        ExtractButton(progress) {
+            progress = 0f
+            status = ""
+            scope.launch {
+                try {
+                    status = withContext(Dispatchers.IO) { extractAll(c, a) { progress = it } }
+                    progress = if (status.startsWith("Saved")) 1f else null
+                } catch (e: Exception) {
+                    progress = null
+                    status = "Failed: ${e.message}"
+                }
+            }
+        }
+        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            if (dir.isNotEmpty()) TileButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Indigo) {
                 val up = dir.dropLast(1).substringBeforeLast('/', "")
                 dir = if (up.isEmpty()) "" else "$up/"
-            }) { Text("‹ Back") }
-            Text("/$dir", Modifier.weight(1f), maxLines = 1)
-            TextButton({
-                progress = 0f
-                status = ""
-                scope.launch {
-                    try {
-                        status = withContext(Dispatchers.IO) { extractAll(c, a) { progress = it } }
-                        progress = if (status.startsWith("Saved")) 1f else null
-                    } catch (e: Exception) {
-                        progress = null
-                        status = "Failed: ${e.message}"
-                    }
-                }
-            }, enabled = progress == null || progress == 1f) { Text("Extract all") }
+            }
+            Text(if (dir.isEmpty()) "All files" else dir.removeSuffix("/"), Modifier.weight(1f).padding(horizontal = 4.dp), maxLines = 1)
         }
         if (status.isNotEmpty()) Text(status, fontSize = 12.sp)
         LazyColumn {
             items(rows) { name ->
-                Text((if (name.endsWith("/")) "📁  " else "📄  ") + name.removeSuffix("/"), Modifier.fillMaxWidth().clickable {
+                ZipRow(name) {
                     if (name.endsWith("/")) dir += name else scope.launch {
                         try {
                             val out = withContext(Dispatchers.IO) {
@@ -279,8 +284,7 @@ private fun ArchiveList(a: View_.Archive, modifier: Modifier, openFile: (Uri) ->
                         } catch (e: Exception) { status = "Cannot open: ${e.message}" }
                     }
                     Unit
-                }.padding(vertical = 14.dp))
-                HorizontalDivider()
+                }
             }
         }
     }
@@ -343,7 +347,7 @@ private fun ZoomImage(bitmap: Bitmap, name: String, modifier: Modifier) {
             translationX = at.x
             translationY = at.y
         })
-        if (zoom > 1f) Button({ zoom = 1f; at = androidx.compose.ui.geometry.Offset.Zero },
+        if (zoom > 1f) AyoButton({ zoom = 1f; at = androidx.compose.ui.geometry.Offset.Zero },
             Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
     }
 }
@@ -412,8 +416,8 @@ fun ViewerScreen() {
             Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color(0xFFE8E8E8)) {
                 Column {
                     if (!full) ViewerBar(title) {
-                        TextButton({ full = true }) { Text("Full") }
-                        TextButton({ shown = null }) { Text("Close") }
+                        TileButton(Icons.Rounded.Fullscreen, "Full screen", Indigo) { full = true }
+                        TileButton(Icons.Rounded.Close, "Close", CloseRed) { shown = null }
                     }
                     val enter = remember { Animatable(0f) }
                     LaunchedEffect(shown) { enter.snapTo(0f); enter.animateTo(1f, tween(350)) }
@@ -433,7 +437,7 @@ fun ViewerScreen() {
                                 label = { Text("Password") }, singleLine = true, isError = error != null,
                                 supportingText = { error?.let { Text(it) } },
                                 visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                            Button({
+                            AyoButton({
                                 scope.launch {
                                     try { shown = withContext(Dispatchers.IO) { unlock(c, v.file, pass) } }
                                     catch (e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) { error = "Wrong password" }
@@ -485,7 +489,7 @@ fun ViewerScreen() {
                                     items((0 until v.pages).toList()) { PdfPage(v.file, it) }
                                 }
                             }
-                            if (zoom > 1f) Button({ zoom = 1f; panX = 0f }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
+                            if (zoom > 1f) AyoButton({ zoom = 1f; panX = 0f }, Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(12.dp)) { Text("Reset zoom") }
                         }
                         is View_.Picture -> ZoomImage(v.bitmap, title, box)
                         is View_.Html -> HtmlChoice(v.text, box)

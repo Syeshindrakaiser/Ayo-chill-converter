@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoTextButton
 import com.example.ui.components.GradientHeader
 import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
@@ -81,7 +82,7 @@ fun HistoryScreen(
             title = { Text(stringResource(R.string.history_clear_confirm_title)) },
             text = { Text(stringResource(R.string.history_clear_confirm_body)) },
             confirmButton = {
-                TextButton(
+                AyoTextButton(
                     onClick = {
                         showClearDialog = false
                         onClearAll()
@@ -92,7 +93,7 @@ fun HistoryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
+                AyoTextButton(onClick = { showClearDialog = false }) {
                     Text(stringResource(R.string.history_action_cancel))
                 }
             }
@@ -123,7 +124,7 @@ fun HistoryScreen(
                         GradientHeader(stringResource(R.string.history_title), stringResource(R.string.history_subtitle))
                     }
                     if (totalRecordCount > 0) {
-                        TextButton(
+                        AyoTextButton(
                             onClick = { showClearDialog = true },
                             modifier = Modifier.testTag("history_clear_button")
                         ) {

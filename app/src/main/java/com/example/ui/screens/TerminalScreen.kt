@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoButton
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -138,7 +139,7 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp)
         )
-        Button(
+        AyoButton(
             onClick = { picker.launch(arrayOf("application/pdf")) },
             enabled = !busy,
             shape = MaterialTheme.shapes.medium,
@@ -146,7 +147,7 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
         ) {
             Text(text = if (busy) "Running…" else "PDF to DOCX")
         }
-        Button(
+        AyoButton(
             onClick = { docxPicker.launch(arrayOf(OutputFormat.DOCX.mimeType)) },
             enabled = !busy,
             shape = MaterialTheme.shapes.medium,

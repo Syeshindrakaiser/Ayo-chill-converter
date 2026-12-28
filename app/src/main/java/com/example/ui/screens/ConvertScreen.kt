@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoButton
+import com.example.ui.components.AyoOutlinedButton
+import com.example.ui.components.AyoTextButton
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -292,7 +295,7 @@ fun ConvertScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        TextButton(
+                        AyoTextButton(
                             onClick = onClearQueue,
                             enabled = !uiState.isConverting,
                             modifier = Modifier.testTag("convert_clear_queue_button")
@@ -717,7 +720,7 @@ private fun ConversionFinishedCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (firstOutput != null) {
-                    Button(
+                    AyoButton(
                         onClick = { onOpenOutput(firstOutput) },
                         modifier = Modifier
                             .weight(1f)
@@ -734,7 +737,7 @@ private fun ConversionFinishedCard(
                         Text(text = stringResource(R.string.convert_action_open))
                     }
                 }
-                OutlinedButton(
+                AyoOutlinedButton(
                     onClick = onConvertMore,
                     modifier = Modifier
                         .weight(1f)

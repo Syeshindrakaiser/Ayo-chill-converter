@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoTextButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -279,7 +280,7 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (history.isNotEmpty()) {
-                        TextButton(
+                        AyoTextButton(
                             onClick = onViewHistory,
                             modifier = Modifier.testTag("home_view_all_history")
                         ) {

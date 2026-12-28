@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoTextButton
 import com.example.ui.components.GradientHeader
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
@@ -114,7 +115,7 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            TextButton(
+                            AyoTextButton(
                                 onClick = onPickFolder,
                                 modifier = Modifier.testTag("settings_pick_folder_button")
                             ) {
@@ -123,7 +124,7 @@ fun SettingsScreen(
                         }
 
                         if (!options.customTreeUri.isNullOrBlank()) {
-                            TextButton(
+                            AyoTextButton(
                                 onClick = onResetFolder,
                                 modifier = Modifier.testTag("settings_reset_folder_button")
                             ) {

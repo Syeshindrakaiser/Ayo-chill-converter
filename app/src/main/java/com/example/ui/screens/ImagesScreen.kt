@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoButton
+import com.example.ui.components.AyoTextButton
 import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
@@ -184,10 +186,10 @@ fun ImagesScreen(customTreeUri: String?) {
             FilterChip(selected = !grid && !side, onClick = { grid = false; side = false }, label = { Text("Vertical") })
             FilterChip(selected = !grid && side, onClick = { grid = false; side = true }, label = { Text("Side by side") })
         }
-        Button({ add.launch(gallery()) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy) { Text("Add photos from Gallery") }
-        Button({ val list = picked.toList(); work { if (grid) collage(c, list, customTreeUri) else combine(c, list, side, customTreeUri) } }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy && picked.size >= 2) { Text(if (grid) "Make collage (${picked.size})" else "Combine ${picked.size} photos") }
-        TextButton({ picked.clear(); status = "Selection cleared" }, enabled = !busy && picked.isNotEmpty()) { Text("Clear selection") }
-        Button({ shrink.launch(gallery()) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy) { Text("Compress under 10 MB") }
+        AyoButton({ add.launch(gallery()) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy) { Text("Add photos from Gallery") }
+        AyoButton({ val list = picked.toList(); work { if (grid) collage(c, list, customTreeUri) else combine(c, list, side, customTreeUri) } }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy && picked.size >= 2) { Text(if (grid) "Make collage (${picked.size})" else "Combine ${picked.size} photos") }
+        AyoTextButton({ picked.clear(); status = "Selection cleared" }, enabled = !busy && picked.isNotEmpty()) { Text("Clear selection") }
+        AyoButton({ shrink.launch(gallery()) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium, enabled = !busy) { Text("Compress under 10 MB") }
         Text(status)
     }
 }

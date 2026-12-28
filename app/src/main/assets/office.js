@@ -290,7 +290,7 @@ function fitPages(out) {
 // One slide at a time: swipe or use the buttons
 function pager(out, W, H) {
   const frames = [...out.querySelectorAll('.frame')]; if (!frames.length) return;
-  el('style', '', document.head).textContent = '@media screen{body{background:#e8e8e8!important}.nav button{border:0;border-radius:999px;padding:12px 24px;font:600 15px sans-serif;color:#fff;background:linear-gradient(135deg,#2563eb,#7c3aed,#db2777);box-shadow:0 4px 12px #7c3aed55;transition:transform .12s}.nav button:active{transform:scale(.94)}.nav button:disabled{background:#d1d5db;box-shadow:none}.nav span{padding:6px 16px;border-radius:999px;background:#eef2ff;color:#3730a3;font-weight:600}}@media print{.nav{display:none!important}.frame{display:block!important}}';
+  el('style', '', document.head).textContent = '@media screen{body{background:#e8e8e8!important}.nav button{border:0;border-radius:14px;padding:12px 24px;font:600 15px sans-serif;color:#fff;background:linear-gradient(135deg,#2563eb,#7c3aed,#db2777);box-shadow:0 4px 12px #7c3aed55;transition:transform .12s}.nav button:active{transform:scale(.94)}.nav button:disabled{background:#d1d5db;box-shadow:none}.nav span{padding:6px 16px;border-radius:14px;background:#eef2ff;color:#3730a3;font-weight:600}}@media print{.nav{display:none!important}.frame{display:block!important}}';
   const nav = el('div', 'position:fixed;left:0;right:0;bottom:0;height:68px;display:flex;box-shadow:0 -2px 10px #0001;justify-content:space-around;align-items:center;background:#fff;font:16px sans-serif', out);
   nav.className = 'nav';
   const button = t => { const b = el('button', '', nav); b.textContent = t; return b; };

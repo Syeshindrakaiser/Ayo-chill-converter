@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoOutlinedButton
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,13 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -104,7 +112,7 @@ internal fun ApkCard(apk: ApkInfo, close: () -> Unit) {
                     Text(apk.detail, fontSize = 13.sp, color = Color.Gray)
                     if (note.isNotEmpty()) Text(note, textAlign = TextAlign.Center)
                     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(close, Modifier.weight(1f).height(48.dp), shape = shape) { Text("Done") }
+                        AyoOutlinedButton(close, Modifier.weight(1f).height(48.dp), shape = shape) { Text("Done") }
                         if (apk.valid && !installed) Button({ install() },
                             Modifier.weight(1f).height(48.dp).clip(shape).background(AyoGradient), enabled = !busy, shape = shape,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White)
@@ -186,5 +194,47 @@ internal fun ZipHeader(archive: Any, count: Int, progress: Float?) {
             progress < 1f -> "Extracting ${(progress * 100).toInt()}%"
             else -> "All extracted"
         }, Modifier.padding(16.dp), color = Color.White, fontSize = 20.sp)
+    }
+}
+
+/** Squared icon button for the viewer bar and the ZIP path row. */
+@Composable
+internal fun TileButton(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.padding(horizontal = 4.dp).size(42.dp).clip(RoundedCornerShape(12.dp))
+        .background(tint.copy(alpha = 0.12f))) {
+        Icon(icon, label, tint = tint)
+    }
+}
+
+internal val Indigo = Color(0xFF5B4BE0)
+internal val CloseRed = Color(0xFFD92D20)
+
+@Composable
+internal fun ExtractButton(progress: Float?, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Button(onClick, Modifier.fillMaxWidth().height(52.dp).clip(shape).background(AyoGradient),
+        enabled = progress == null || progress == 1f, shape = shape,
+        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White,
+            disabledContainerColor = Color.Black.copy(alpha = 0.3f), disabledContentColor = Color.White)) {
+        Icon(Icons.Rounded.Unarchive, null, Modifier.padding(end = 8.dp))
+        Text(when {
+            progress == null -> "Extract all"
+            progress < 1f -> "Extracting\u2026"
+            else -> "Extract again"
+        }, fontSize = 16.sp)
+    }
+}
+
+@Composable
+internal fun ZipRow(name: String, onClick: () -> Unit) {
+    val folder = name.endsWith("/")
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+        .background(Color(0xFFF4F2FB)).clickable(onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (folder) Icons.Rounded.Folder else Icons.Rounded.Description, null,
+            tint = if (folder) Color(0xFFF5A300) else Indigo)
+        Text(name.removeSuffix("/"), Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+        if (folder) Text("\u203A", fontSize = 20.sp, color = Color.Gray)
     }
 }

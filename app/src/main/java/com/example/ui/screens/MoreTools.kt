@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoButton
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -143,8 +144,8 @@ fun ToolsButtons(customTreeUri: String?, onStatus: (String) -> Unit) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button({ scan.launch(arrayOf("application/pdf")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("Scanned PDF to text") }
-        Button({ slides.launch(arrayOf("application/vnd.openxmlformats-officedocument.presentationml.presentation")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("PPTX to PDF") }
-        Button({ xls.launch(arrayOf("application/vnd.ms-excel")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("XLS to XLSX") }
+        AyoButton({ scan.launch(arrayOf("application/pdf")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("Scanned PDF to text") }
+        AyoButton({ slides.launch(arrayOf("application/vnd.openxmlformats-officedocument.presentationml.presentation")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("PPTX to PDF") }
+        AyoButton({ xls.launch(arrayOf("application/vnd.ms-excel")) }, Modifier.fillMaxWidth().height(52.dp), shape = MaterialTheme.shapes.medium) { Text("XLS to XLSX") }
     }
 }
