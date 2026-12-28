@@ -51,7 +51,8 @@ async function sheets(zip, out) {
       }
       if (v !== '') { cells[y + ':' + x] = v; rows = Math.max(rows, y); cols = Math.max(cols, x); }
     }
-    const merges = all(doc, 'mergeCell').map(m => m.getAttribute('ref').split(':').map(t => { const p = /([A-Z]+)(\d+)/.exec(t); return [+p[2], col(p[1])]; }));
+    // A merge can name a single cell ("A1"), so the end falls back to the start
+    const merges = all(doc, 'mergeCell').map(m => { const [a, b = a] = m.getAttribute('ref').split(':').map(t => { const p = /([A-Z]+)(\d+)/.exec(t); return [+p[2], col(p[1])]; }); return [a, b]; });
     for (const [, end] of merges) { rows = Math.max(rows, end[0]); cols = Math.max(cols, end[1]); }
     const wide = [];
     for (const c of all(doc, 'col')) for (let x = num(c, 'min'); x <= Math.min(num(c, 'max'), cols); x++) wide[x] = Math.max(30, Math.round(num(c, 'width') * 7 + 5));
@@ -104,8 +105,10 @@ async function sheets(zip, out) {
     layout();
   }
   const list = all(book, 'sheet').map(s => [s.getAttribute('name'), r[s.getAttribute('r:id')].path]);
-  list.forEach(([name, path]) => el('button', 'padding:10px 16px', bar).append(name));
-  [...bar.children].forEach((b, i) => b.onclick = () => draw(list[i][1]));
+  const tab = 'margin:6px 0 0 6px;padding:9px 16px;border:0;border-radius:10px;font:600 14px sans-serif;';
+  const mark = i => [...bar.children].forEach((b, j) => b.style.cssText = tab + (i === j ? 'color:#fff;background:linear-gradient(135deg,#2563eb,#7c3aed,#db2777)' : 'color:#3730a3;background:#eef2ff'));
+  list.forEach(([name], i) => { const b = el('button', '', bar); b.append(name); b.onclick = () => { mark(i); draw(list[i][1]); }; });
+  mark(0);
   await draw(list[0][1]);
 }
 

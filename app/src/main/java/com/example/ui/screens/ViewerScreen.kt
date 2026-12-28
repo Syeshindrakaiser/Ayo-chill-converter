@@ -66,6 +66,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
 private sealed class View_ {
+    class Other(val file: File) : View_()
     class Apk(val info: ApkInfo) : View_()
     class Locked(val file: File) : View_()
     class Archive(val file: File, val names: List<String>) : View_()
@@ -177,27 +178,32 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
     fun zip(read: (ZipFile) -> String) = View_.Words(ZipFile(f).use(read))
     val view = when (ext) {
         "pdf" -> try { pdf(f) } catch (e: SecurityException) { View_.Locked(f) }
-        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif" -> {
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "ico", "avif", "dng", "cr2", "nef", "arw" -> {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.path, o)
             o.inSampleSize = 1
             while (maxOf(o.outWidth, o.outHeight) / o.inSampleSize > 3000) o.inSampleSize *= 2
             o.inJustDecodeBounds = false
-            BitmapFactory.decodeFile(f.path, o)?.let { View_.Picture(it) } ?: View_.Words(raw(f))
+            BitmapFactory.decodeFile(f.path, o)?.let { View_.Picture(it) } ?: View_.Other(f)
         }
         "docx", "docm", "xlsx", "xlsm", "pptx" -> View_.Web(office(c, f, ext))
         "xls" -> View_.Web(xls(c, f))
-        "doc", "ppt" -> View_.Words("Old .$ext files can't be previewed. Save it as .${ext}x, then open it again.")
+        "doc", "ppt" -> View_.Other(f)
+        "rtf" -> View_.Words(stripRtf(readPad(f)))
+        "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lzma", "tlz", "lz4", "z", "taz", "deb" -> {
+            val packed = repack(c, f, name)
+            View_.Archive(packed, ZipFile(packed).use { z -> z.entries().toList().map { it.name } })
+        }
         "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
         "apk" -> View_.Apk(readApk(c, f, name))
-        "zip", "jar", "epub", "aab" -> View_.Archive(f, ZipFile(f).use { z ->
+        "zip", "jar", "epub", "aab", "xapk", "apks", "apkm", "ipa", "war", "ear", "cbz", "3mf", "usdz", "pages" -> View_.Archive(f, ZipFile(f).use { z ->
             z.entries().toList().filterNot { it.isDirectory }.map { it.name }
         })
         "db", "sqlite", "sqlite3" -> View_.Words(database(f))
         "html", "htm", "svg" -> View_.Html(f.readText())
-        "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac" -> View_.Media(f)
+        "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus", "oga", "mid", "midi", "amr", "mka", "m4v", "mov", "3g2", "mpg", "mpeg", "avi", "flv", "wmv" -> View_.Media(f)
         "csv", "tsv" -> View_.Web(csvPage(c.cacheDir, raw(f), ext))
-        else -> View_.Words(raw(f))
+        else -> if (isText(f)) View_.Words(readPad(f)) else View_.Other(f)
     }
     return name to view
 }
@@ -397,6 +403,7 @@ fun ViewerScreen() {
             colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
         ) { Text("Open any file") }
         if (title == "Opening…") LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (shown == null) ViewerArt(Modifier.weight(1f).fillMaxWidth()) { picker.launch(arrayOf("*/*")) }
     }
 
     var full by remember { mutableStateOf(false) }
@@ -445,13 +452,8 @@ fun ViewerScreen() {
                                 }
                             }, Modifier.fillMaxWidth(), enabled = pass.isNotEmpty()) { Text("Unlock") }
                         }
-                        is View_.Words -> SelectionContainer(box) {
-                            LazyColumn(contentPadding = PaddingValues(12.dp)) {
-                                items(v.text.ifBlank { "(no readable text)" }.lines().flatMap { it.chunked(2000).ifEmpty { listOf("") } }) {
-                                    Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                                }
-                            }
-                        }
+                        is View_.Words -> TextPad(v.text, box)
+                        is View_.Other -> FileCard(v.file, title, box)
                         is View_.Pdf -> androidx.compose.foundation.layout.BoxWithConstraints(box.background(androidx.compose.ui.graphics.Color(0xFFE8E8E8))) {
                             var zoom by remember(v) { mutableStateOf(1f) }
                             var panX by remember(v) { mutableStateOf(0f) }
