@@ -87,6 +87,8 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 chaquopy { defaultConfig { version = "3.12" } }
 
 dependencies {
+  implementation("androidx.media3:media3-exoplayer:1.5.1")
+  implementation("androidx.media3:media3-ui:1.5.1")
   implementation("com.google.mlkit:text-recognition:16.0.1")
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))

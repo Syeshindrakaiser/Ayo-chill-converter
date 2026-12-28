@@ -366,6 +366,7 @@ fun ViewerScreen() {
     var shown by remember { mutableStateOf<View_?>(null) }
     var apk by remember { mutableStateOf<ApkInfo?>(null) }
     fun show(uri: Uri) {
+        if (com.example.playMedia(c, uri)) return
         // An APK floats over the current screen, so a ZIP stays open behind it
         if (uri.path?.endsWith(".apk", true) != true) {
             shown = null
