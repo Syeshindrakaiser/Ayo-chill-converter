@@ -61,6 +61,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 
 private sealed class View_ {
+    class Apk(val info: ApkInfo) : View_()
     class Locked(val file: File) : View_()
     class Archive(val file: File, val names: List<String>) : View_()
     class Words(val text: String) : View_()
@@ -160,15 +161,6 @@ private fun unlock(c: Context, f: File, pass: String): View_ {
     return pdf(out)
 }
 
-/** Hands the APK to Android's own installer, which asks the user to confirm. */
-private fun install(c: Context) {
-    val apk = File(c.cacheDir, "viewer.apk").copyTo(File(c.cacheDir, "converted/install.apk"), true)
-    val uri = androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.fileprovider", apk)
-    c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW)
-        .setDataAndType(uri, "application/vnd.android.package-archive")
-        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-}
-
 private fun open(c: Context, uri: Uri): Pair<String, View_> {
     val name = c.contentResolver.query(uri, null, null, null, null)?.use {
         if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
@@ -192,7 +184,8 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
         "xls" -> View_.Web(xls(c, f))
         "doc", "ppt" -> View_.Words("Old .$ext files can't be previewed. Save it as .${ext}x, then open it again.")
         "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
-        "zip", "apk", "jar", "epub", "aab" -> View_.Archive(f, ZipFile(f).use { z ->
+        "apk" -> View_.Apk(readApk(c, f, name))
+        "zip", "jar", "epub", "aab" -> View_.Archive(f, ZipFile(f).use { z ->
             z.entries().toList().filterNot { it.isDirectory }.map { it.name }
         })
         "db", "sqlite", "sqlite3" -> View_.Words(database(f))
@@ -204,14 +197,15 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
     return name to view
 }
 
-private fun extractAll(c: Context, a: View_.Archive): String {
+private fun extractAll(c: Context, a: View_.Archive, done: (Float) -> Unit): String {
     if (android.os.Build.VERSION.SDK_INT < 29) return "Extract all needs Android 10 or newer"
     val root = "Download/Ayo Converter/Extracted ${System.currentTimeMillis()}/"
     if (a.names.size > 10_000) return "Not extracted: more than 10,000 files"
     var total = 0L
     val buffer = ByteArray(65536)
     ZipFile(a.file).use { z ->
-        for (name in a.names.filterNot { ".." in it.split('/') }) {
+        val files = a.names.filterNot { ".." in it.split('/') }
+        for ((index, name) in files.withIndex()) {
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name.substringAfterLast('/'))
                 put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, root + name.substringBeforeLast('/', ""))
@@ -231,6 +225,7 @@ private fun extractAll(c: Context, a: View_.Archive): String {
                 c.contentResolver.delete(uri, null, null)
                 return "Stopped at 1 GB. Not all files were extracted"
             }
+            done((index + 1f) / files.size)
         }
     }
     return "Saved to $root"
@@ -242,20 +237,31 @@ private fun ArchiveList(a: View_.Archive, modifier: Modifier, openFile: (Uri) ->
     val scope = rememberCoroutineScope()
     var dir by remember(a) { mutableStateOf("") }
     var status by remember(a) { mutableStateOf("") }
-    fun work(job: () -> Unit) = scope.launch {
-        try { withContext(Dispatchers.IO) { job() } } catch (e: Exception) { status = "Failed: ${e.message}" }
-    }
+    var progress by remember(a) { mutableStateOf<Float?>(null) }
     val rows = a.names.filter { it.startsWith(dir) }
         .map { val r = it.removePrefix(dir); if ('/' in r) r.substringBefore('/') + "/" else r }
         .distinct().sortedBy { !it.endsWith("/") }
     Column(modifier.padding(horizontal = 12.dp)) {
+        ZipHeader(a, a.names.size, progress)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             if (dir.isNotEmpty()) TextButton({
                 val up = dir.dropLast(1).substringBeforeLast('/', "")
                 dir = if (up.isEmpty()) "" else "$up/"
             }) { Text("‹ Back") }
             Text("/$dir", Modifier.weight(1f), maxLines = 1)
-            TextButton({ status = "Extracting…"; work { status = extractAll(c, a) } }) { Text("Extract all") }
+            TextButton({
+                progress = 0f
+                status = ""
+                scope.launch {
+                    try {
+                        status = withContext(Dispatchers.IO) { extractAll(c, a) { progress = it } }
+                        progress = if (status.startsWith("Saved")) 1f else null
+                    } catch (e: Exception) {
+                        progress = null
+                        status = "Failed: ${e.message}"
+                    }
+                }
+            }, enabled = progress == null || progress == 1f) { Text("Extract all") }
         }
         if (status.isNotEmpty()) Text(status, fontSize = 12.sp)
         LazyColumn {
@@ -348,15 +354,24 @@ fun ViewerScreen() {
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("Viewer") }
     var shown by remember { mutableStateOf<View_?>(null) }
+    var apk by remember { mutableStateOf<ApkInfo?>(null) }
     fun show(uri: Uri) {
-        shown = null
-        title = "Opening…"
+        // An APK floats over the current screen, so a ZIP stays open behind it
+        if (uri.path?.endsWith(".apk", true) != true) {
+            shown = null
+            title = "Opening…"
+        }
         scope.launch {
             val (n, v) = withContext(Dispatchers.IO) {
                 try { open(c, uri) } catch (e: Throwable) { "Viewer" to View_.Words("Cannot open: ${e.message}") }
             }
-            title = n
-            shown = v
+            if (v is View_.Apk) {
+                apk = v.info
+                if (title == "Opening…") title = "Viewer"
+            } else {
+                title = n
+                shown = v
+            }
         }
     }
     val picker = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) show(uri) }
@@ -397,7 +412,6 @@ fun ViewerScreen() {
             Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color(0xFFE8E8E8)) {
                 Column {
                     if (!full) ViewerBar(title) {
-                        if (title.endsWith(".apk", true)) TextButton({ install(c) }) { Text("Install") }
                         TextButton({ full = true }) { Text("Full") }
                         TextButton({ shown = null }) { Text("Close") }
                     }
@@ -409,7 +423,7 @@ fun ViewerScreen() {
                         .clip(RoundedCornerShape(if (full) 0.dp else 14.dp))
                         .background(androidx.compose.ui.graphics.Color.White)
                     when (val v = shown) {
-                        null -> Unit
+                        null, is View_.Apk -> Unit
                         is View_.Archive -> ArchiveList(v, box) { show(it) }
                         is View_.Locked -> Column(box.padding(32.dp), Arrangement.Center) {
                             var pass by remember(v) { mutableStateOf("") }
@@ -494,4 +508,6 @@ fun ViewerScreen() {
             }
         }
     }
+
+    apk?.let { ApkCard(it) { apk = null } }
 }

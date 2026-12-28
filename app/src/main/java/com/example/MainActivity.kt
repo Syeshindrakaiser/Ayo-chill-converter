@@ -135,6 +135,12 @@ class MainActivity : ComponentActivity() {
         val action = intent?.action
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         if (intent.getBooleanExtra("opened", false)) return
+        // Reopening from Recents replays the old intent. That is not a new "Open with"
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        // Calendar dates, contacts and messages are system records, not files
+        val type = intent.type.orEmpty()
+        val system = setOf("com.android.calendar", "com.android.contacts", "contacts", "sms", "mms", "mms-sms", "call_log")
+        if (type.startsWith("time/") || type.startsWith("vnd.android") || intent.data?.authority in system) return
         val uri = intent.data
             ?: intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM).takeIf { action == Intent.ACTION_SEND }
             ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
