@@ -10,8 +10,8 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import java.io.File
 import android.content.Context
 import android.content.Intent
@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
@@ -89,7 +90,7 @@ class PlayerActivity : ComponentActivity() {
 private fun time(ms: Long) = "%02d:%02d".format(ms / 60000, ms / 1000 % 60)
 
 @androidx.annotation.OptIn(UnstableApi::class)
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
     val context = LocalContext.current
@@ -111,8 +112,6 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(true) }
     var seek by remember { mutableStateOf<Float?>(null) }
-    var shuffle by remember { mutableStateOf(false) }
-    var repeat by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var speed by remember { mutableFloatStateOf(1f) }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -121,17 +120,10 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
     var art by remember { mutableStateOf<ByteArray?>(null) }
     var title by remember { mutableStateOf<String?>(null) }
     var artist by remember { mutableStateOf("") }
-    val prefs = remember { context.getSharedPreferences("favorites", Context.MODE_PRIVATE) }
-    var stars by remember { mutableStateOf(prefs.getStringSet("ids", emptySet()).orEmpty().toSet()) }
 
     val current = items.getOrNull(index) ?: return
     val video = current.mime.startsWith("video/")
     var info by remember { mutableStateOf(false) }
-    val more = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val added = uris.map { track(context, it) }
-        items.addAll(added)
-        player.addMediaItems(added.map { MediaItem.fromUri(it.uri) })
-    }
     BackHandler { close() }
 
     val owner = LocalLifecycleOwner.current
@@ -176,7 +168,9 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
         }
         Box(Modifier.fillMaxSize().pointerInput(video) { detectTapGestures { if (video) controls = !controls } })
         if (!video && bitmap != null) {
-            Image(bitmap, null, Modifier.align(Alignment.Center).padding(24.dp).fillMaxWidth().aspectRatio(1f))
+            val wide = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+            Image(bitmap, null, if (wide) Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).fillMaxHeight(0.38f).fillMaxWidth(0.5f)
+                else Modifier.align(Alignment.Center).padding(24.dp).fillMaxWidth().aspectRatio(1f))
         }
         if (failed) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -185,24 +179,17 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
         }
         if (controls) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayerButton(Icons.Filled.ArrowBack, "Back") { close() }
+                Row(verticalAlignment = Alignment.Top) {
+                    Box(
+                        Modifier.padding(12.dp).size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f))
+                            .clickable { close() },
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Filled.ArrowBackIosNew, "Back", Modifier.size(20.dp), tint = Color.White) }
                     Spacer(Modifier.weight(1f))
-                    PlayerButton(Icons.Filled.Share, "Share") {
-                        runCatching {
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(current.mime)
-                                .putExtra(Intent.EXTRA_STREAM, current.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
-                        }
-                    }
-                    val starred = current.uri.toString() in stars
-                    PlayerButton(if (starred) Icons.Filled.Star else Icons.Outlined.StarBorder, "Star") {
-                        stars = if (starred) stars - current.uri.toString() else stars + current.uri.toString()
-                        prefs.edit().putStringSet("ids", stars).apply()
-                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box {
                         PlayerButton(Icons.Filled.MoreVert, "More") { menu = true }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Add more files") }, { menu = false; more.launch(arrayOf("audio/*", "video/*")) })
                             DropdownMenuItem({ Text("Delete permanently") }, { menu = false; confirmDelete = true })
                             DropdownMenuItem({ Text("File info") }, { menu = false; info = true })
                             if (!video) {
@@ -213,6 +200,13 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
                                 player.setPlaybackSpeed(speed)
                             })
                         }
+                    }
+                    PlayerButton(Icons.Filled.Share, "Share") {
+                        runCatching {
+                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(current.mime)
+                                .putExtra(Intent.EXTRA_STREAM, current.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                        }
+                    }
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -225,7 +219,13 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
                         valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
                         onValueChange = { seek = it },
                         onValueChangeFinished = { seek?.let { player.seekTo(it.toLong()) }; seek = null },
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White)
+                        thumb = { Box(Modifier.size(12.dp).background(Color.White, CircleShape)) },
+                        track = {
+                            val done = ((seek ?: position.toFloat()) / duration.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                            Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.35f), CircleShape)) {
+                                Box(Modifier.fillMaxWidth(done).height(3.dp).background(Color.White, CircleShape))
+                            }
+                        }
                     )
                     Row {
                         Text(time(position), color = Color.White, fontSize = 12.sp)
@@ -233,10 +233,6 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
                         Text(time(duration), color = Color.White, fontSize = 12.sp)
                     }
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                        val on = Color(0xFFFDD663)
-                        PlayerButton(Icons.Filled.Shuffle, "Shuffle", if (shuffle) on else Color.White) {
-                            shuffle = !shuffle; player.shuffleModeEnabled = shuffle
-                        }
                         PlayerButton(Icons.Filled.SkipPrevious, "Previous") { player.seekToPrevious() }
                         FilledIconButton(
                             onClick = { if (player.isPlaying) player.pause() else player.play() },
@@ -244,10 +240,6 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFE8EAED), contentColor = Color.Black)
                         ) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play or pause") }
                         PlayerButton(Icons.Filled.SkipNext, "Next") { player.seekToNext() }
-                        PlayerButton(
-                            if (repeat == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                            "Repeat", if (repeat == Player.REPEAT_MODE_OFF) Color.White else on
-                        ) { repeat = (repeat + 1) % 3; player.repeatMode = repeat }
                     }
                 }
             }
