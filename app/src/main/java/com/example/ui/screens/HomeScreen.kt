@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoPullToRefreshBox
 import com.example.ui.components.AyoTextButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -98,13 +99,17 @@ fun HomeScreen(
     onMergeImages: () -> Unit,
     onViewHistory: () -> Unit,
     onOpenRecord: (ConversionRecord) -> Unit,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val completedRecords = history.filter { it.isCompleted }
     val totalOutputs = completedRecords.sumOf { it.outputCount }
     val recent = history.take(3)
 
-    Box(
+    AyoPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {

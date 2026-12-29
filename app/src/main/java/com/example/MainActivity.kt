@@ -45,7 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -59,6 +61,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.MainViewModel
+import com.example.ui.components.AutoRefreshOnResume
 import com.example.ui.components.HydrogenBrandMark
 import com.example.ui.screens.ConvertScreen
 import androidx.compose.material.icons.filled.Terminal
@@ -169,8 +172,21 @@ fun YoHydrogenApp(
     val historyQuery by viewModel.historyQuery.collectAsStateWithLifecycle()
     val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val refreshTick by viewModel.refreshTick.collectAsStateWithLifecycle()
+
+    AutoRefreshOnResume {
+        viewModel.refreshAppData(fromAutoResume = true)
+    }
 
     val locationLabel = remember(options) { viewModel.currentLocationLabel() }
+    var hideBottomBar by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentDestination?.route) {
+        if (currentDestination?.route != Routes.TERMINAL) {
+            hideBottomBar = false
+        }
+    }
 
     fun navigateTo(route: String) {
         navController.navigate(route) {
@@ -240,7 +256,7 @@ fun YoHydrogenApp(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && !hideBottomBar) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         tonalElevation = 2.dp
@@ -311,7 +327,11 @@ fun YoHydrogenApp(
                     navController = navController,
                     startDestination = Routes.CONVERT,
                     modifier = Modifier
-                        .widthIn(max = if (currentDestination?.route == Routes.VIEWER) Dp.Unspecified else 720.dp)
+                        .widthIn(
+                            max = if (currentDestination?.route == Routes.VIEWER || currentDestination?.route == Routes.TERMINAL) {
+                                Dp.Unspecified
+                            } else 720.dp
+                        )
                         .fillMaxSize()
                 ) {
                     composable(Routes.HOME) {
@@ -328,7 +348,9 @@ fun YoHydrogenApp(
                                 rec.outputUris.firstOrNull()?.let { u ->
                                     viewModel.openFile(Uri.parse(u), rec.primaryMimeType)
                                 }
-                            }
+                            },
+                            isRefreshing = isRefreshing,
+                            onRefresh = { viewModel.refreshAppData() }
                         )
                     }
 
@@ -356,7 +378,9 @@ fun YoHydrogenApp(
                             onStartConversion = viewModel::startConversion,
                             onConvertMore = viewModel::resetResultState,
                             onOpenOutput = { ref -> viewModel.openFile(ref.uri, ref.mimeType) },
-                            onShareOutput = { ref -> viewModel.shareFile(ref.uri, ref.mimeType, ref.fileName) }
+                            onShareOutput = { ref -> viewModel.shareFile(ref.uri, ref.mimeType, ref.fileName) },
+                            isRefreshing = isRefreshing,
+                            onRefresh = { viewModel.refreshAppData() }
                         )
                     }
 
@@ -379,7 +403,10 @@ fun YoHydrogenApp(
                                 viewModel.shareFile(Uri.parse(uriStr), rec.primaryMimeType, name)
                             },
                             onDeleteRecord = viewModel::deleteHistoryItem,
-                            onClearAll = viewModel::clearHistory
+                            onClearAll = viewModel::clearHistory,
+                            isRefreshing = isRefreshing,
+                            refreshTick = refreshTick,
+                            onRefresh = { viewModel.refreshAppData() }
                         )
                     }
 
@@ -388,7 +415,10 @@ fun YoHydrogenApp(
                     }
 
                     composable(Routes.TERMINAL) {
-                        com.example.ui.screens.ToolsScreen(customTreeUri = options.customTreeUri)
+                        com.example.ui.screens.ToolsScreen(
+                            customTreeUri = options.customTreeUri,
+                            onSetFullWorkspace = { full -> hideBottomBar = full }
+                        )
                     }
 
                     composable(Routes.SETTINGS) {

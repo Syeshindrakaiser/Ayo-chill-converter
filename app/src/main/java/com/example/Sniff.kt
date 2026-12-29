@@ -36,7 +36,8 @@ internal fun sniffExt(h: ByteArray): String? {
         at(0, "FLV\u0001") -> "flv"
         at(0, "0&\u00B2u") -> "wmv"
         at(0, "\u0000\u0000\u0001\u00BA") || (at(0, "G") && at(188, "G") && at(376, "G")) -> "mpg"
-        at(0, "PK\u0003\u0004") -> "zip"
+        at(0, "PK\u0003\u0004") || at(0, "PK\u0005\u0006") || at(0, "PK\u0007\u0008") -> "zip"
+        at(0, "\u00D0\u00CF\u0011\u00E0\u00A1\u00B1\u001A\u00E1") -> "ole"
         at(0, "\u001F\u008B") -> "gz"
         at(0, "BZh") -> "bz2"
         at(0, "\u00FD7zXZ") -> "xz"
@@ -60,21 +61,53 @@ private fun firstBytes(open: () -> java.io.InputStream): ByteArray = open().use 
 /** Like [sniffExt], and also looks inside ZIPs to tell Word, Excel, slides and APKs apart. */
 internal fun sniff(f: File): String? {
     val ext = sniffExt(firstBytes { f.inputStream() }) ?: return null
+    if (ext == "ole") return sniffOle(f)
     if (ext != "zip") return ext
     return runCatching {
         ZipFile(f).use { z ->
-            fun has(n: String) = z.getEntry(n) != null
+            val names = z.entries().toList().map { it.name.replace('\\', '/').lowercase() }.toSet()
+            fun has(n: String) = n.lowercase() in names
+            fun anyPrefix(p: String) = names.any { it.startsWith(p) }
+            val ct = z.getEntry("[Content_Types].xml")
+                ?.let { runCatching { z.getInputStream(it).readBytes().toString(Charsets.UTF_8) }.getOrNull() }
+                .orEmpty()
+                .lowercase()
             when {
-                has("word/document.xml") -> "docx"
-                has("xl/workbook.xml") -> "xlsx"
-                has("ppt/presentation.xml") -> "pptx"
-                has("AndroidManifest.xml") && has("classes.dex") -> "apk"
+                has("word/document.xml") || has("word/document2.xml") || ct.contains("wordprocessingml") || anyPrefix("word/") -> "docx"
+                has("xl/workbook.xml") || ct.contains("spreadsheetml") || anyPrefix("xl/") -> "xlsx"
+                has("ppt/presentation.xml") || ct.contains("presentationml") || anyPrefix("ppt/") -> "pptx"
+                has("androidmanifest.xml") && has("classes.dex") -> "apk"
                 has("content.xml") && has("mimetype") -> "odt"
                 else -> "zip"
             }
         }
     }.getOrDefault("zip")
 }
+
+private fun sniffOle(f: File): String? = runCatching {
+    val bytes = f.inputStream().use { s ->
+        val buf = ByteArray(minOf(f.length().toInt().coerceAtLeast(0), 256 * 1024))
+        var read = 0
+        while (read < buf.size) {
+            val n = s.read(buf, read, buf.size - read)
+            if (n < 0) break
+            read += n
+        }
+        buf.copyOf(read)
+    }
+    val latin = String(bytes, Charsets.ISO_8859_1)
+    // OLE2 directory entries are stored as UTF-16LE strings
+    fun hasUtf16(name: String): Boolean {
+        val pat = String(name.toByteArray(Charsets.UTF_16LE), Charsets.ISO_8859_1)
+        return latin.contains(pat)
+    }
+    when {
+        hasUtf16("WordDocument") -> "doc"
+        hasUtf16("Workbook") || hasUtf16("Book") -> "xls"
+        hasUtf16("PowerPoint Document") -> "ppt"
+        else -> null
+    }
+}.getOrNull()
 
 internal fun sniffMedia(c: Context, uri: Uri): String? = runCatching {
     when (sniffExt(firstBytes { c.contentResolver.openInputStream(uri)!! })) {

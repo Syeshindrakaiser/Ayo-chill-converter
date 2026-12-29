@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import com.example.ui.components.AyoButton
 import com.example.ui.components.AyoOutlinedButton
+import com.example.ui.components.AyoPullToRefreshBox
 import com.example.ui.components.AyoTextButton
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.AnimatedVisibility
@@ -100,11 +101,15 @@ fun ConvertScreen(
     onShareOutput: (OutputFileRef) -> Unit,
     modifier: Modifier = Modifier,
     recent: List<com.example.data.ConversionRecord> = emptyList(),
-    onOpenRecent: (com.example.data.ConversionRecord) -> Unit = {}
+    onOpenRecent: (com.example.data.ConversionRecord) -> Unit = {},
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {}
 ) {
     val dashColor = MaterialTheme.colorScheme.outline
 
-    Box(
+    AyoPullToRefreshBox(
+        isRefreshing = isRefreshing && !uiState.isConverting,
+        onRefresh = { if (!uiState.isConverting) onRefresh() },
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {

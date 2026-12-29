@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AyoPullToRefreshBox
 import com.example.ui.components.AyoTextButton
 import com.example.ui.components.GradientHeader
 import android.text.format.DateUtils
@@ -72,6 +73,9 @@ fun HistoryScreen(
     onShareRecord: (ConversionRecord) -> Unit,
     onDeleteRecord: (Long) -> Unit,
     onClearAll: () -> Unit,
+    isRefreshing: Boolean = false,
+    refreshTick: Long = 0L,
+    onRefresh: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
@@ -100,7 +104,9 @@ fun HistoryScreen(
         )
     }
 
-    Box(
+    AyoPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
@@ -247,6 +253,7 @@ fun HistoryScreen(
                 items(records, key = { it.id }) { record ->
                     HistoryRecordCard(
                         record = record,
+                        refreshTick = refreshTick,
                         onOpen = { onOpenRecord(record) },
                         onShare = { onShareRecord(record) },
                         onDelete = { onDeleteRecord(record.id) }
@@ -260,11 +267,12 @@ fun HistoryScreen(
 @Composable
 private fun HistoryRecordCard(
     record: ConversionRecord,
+    refreshTick: Long,
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val relTime = remember(record.timestamp) {
+    val relTime = remember(record.timestamp, refreshTick) {
         DateUtils.getRelativeTimeSpanString(
             record.timestamp,
             System.currentTimeMillis(),

@@ -1,0 +1,133 @@
+name: Build MariaDB Android (arm64-v8a)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mariadb_tag:
+        description: "MariaDB source tag to cross-compile"
+        required: false
+        default: "mariadb-11.4.4"
+
+permissions:
+  contents: write
+
+jobs:
+  build-mariadb-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build bison flex perl pkg-config \
+            libssl-dev libncurses-dev zlib1g-dev libpcre2-dev curl unzip git
+
+      - name: Install Android NDK r26d
+        run: |
+          curl -fsSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          unzip -q /tmp/ndk.zip -d /opt
+          rm /tmp/ndk.zip
+          echo "ANDROID_NDK_HOME=/opt/android-ndk-r26d" >> "$GITHUB_ENV"
+
+      - name: Fetch MariaDB source
+        run: |
+          git clone --depth 1 --branch "${{ github.event.inputs.mariadb_tag }}" \
+            https://github.com/MariaDB/server.git mariadb-src
+
+      - name: Build host import executables (comp_err / gen_lex_hash)
+        run: |
+          mkdir -p build-host
+          cmake -S mariadb-src -B build-host -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWITH_UNIT_TESTS=OFF \
+            -DCONC_WITH_UNIT_TESTS=OFF \
+            -DPLUGIN_TOKUDB=NO \
+            -DPLUGIN_ROCKSDB=NO \
+            -DPLUGIN_MROONGA=NO \
+            -DPLUGIN_SPIDER=NO \
+            -DPLUGIN_CONNECT=NO \
+            -DPLUGIN_OQGRAPH=NO \
+            -DPLUGIN_COLUMNSTORE=NO
+          ninja -C build-host import_executables
+
+      - name: Cross-compile MariaDB for Android arm64-v8a
+        run: |
+          mkdir -p build-android
+          # Note: Building MariaDB against Android Bionic libc may require small platform patches
+          # (see termux-packages/packages/mariadb for reference patches on recent tags).
+          cmake -S mariadb-src -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DIMPORT_EXECUTABLES="$PWD/build-host/import_executables.cmake" \
+            -DWITH_WSREP=OFF \
+            -DWITH_INNODB_BZIP2=OFF \
+            -DWITH_INNODB_LZ4=OFF \
+            -DWITH_INNODB_LZMA=OFF \
+            -DWITH_INNODB_LZO=OFF \
+            -DWITH_INNODB_SNAPPY=OFF \
+            -DWITH_UNIT_TESTS=OFF \
+            -DWITH_EMBEDDED_SERVER=OFF \
+            -DWITH_SAFEMALLOC=OFF \
+            -DWITH_SSL=bundled \
+            -DWITH_ZLIB=bundled \
+            -DWITH_PCRE=bundled \
+            -DENABLE_DTRACE=OFF \
+            -DPLUGIN_INNODB=STATIC \
+            -DPLUGIN_ARIA=STATIC \
+            -DPLUGIN_TOKUDB=NO \
+            -DPLUGIN_ROCKSDB=NO \
+            -DPLUGIN_MROONGA=NO \
+            -DPLUGIN_SPIDER=NO \
+            -DPLUGIN_CONNECT=NO \
+            -DPLUGIN_OQGRAPH=NO \
+            -DPLUGIN_COLUMNSTORE=NO \
+            -DPLUGIN_SPHINX=NO \
+            -DPLUGIN_ARCHIVE=NO \
+            -DPLUGIN_BLACKHOLE=NO \
+            -DPLUGIN_FEDERATED=NO \
+            -DPLUGIN_FEDERATEDX=NO \
+            -DPLUGIN_PERFSCHEMA=NO \
+            -DPLUGIN_AUTH_PAM=NO \
+            -DPLUGIN_AUTH_GSSAPI=NO \
+            -DPLUGIN_AUTH_SOCKET=NO
+          ninja -C build-android mariadbd mariadb mariadb-dump
+
+      - name: Stage W^X-compliant jniLibs and runtime assets
+        run: |
+          mkdir -p out/jniLibs/arm64-v8a out/assets/mariadb/share/english out/assets/mariadb/share/charsets
+          cp build-android/sql/mariadbd out/jniLibs/arm64-v8a/libmariadbd.so
+          cp build-android/client/mariadb out/jniLibs/arm64-v8a/libmariadb.so
+          cp build-android/client/mariadb-dump out/jniLibs/arm64-v8a/libmariadb_dump.so
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" \
+            out/jniLibs/arm64-v8a/
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            out/jniLibs/arm64-v8a/libmariadbd.so \
+            out/jniLibs/arm64-v8a/libmariadb.so \
+            out/jniLibs/arm64-v8a/libmariadb_dump.so
+          cp build-android/sql/share/english/errmsg.sys out/assets/mariadb/share/english/
+          cp -r mariadb-src/sql/share/charsets/* out/assets/mariadb/share/charsets/
+
+      - name: Upload bundled MariaDB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariadb-android-arm64-v8a
+          path: out/
+
+      - name: Package and publish offline bundle release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tar -czf mariadb-android-arm64-v8a.tar.gz -C out .
+          if gh release view mariadb-binaries-latest >/dev/null 2>&1; then
+            gh release upload mariadb-binaries-latest mariadb-android-arm64-v8a.tar.gz --clobber
+          else
+            gh release create mariadb-binaries-latest mariadb-android-arm64-v8a.tar.gz \
+              --target "${{ github.sha }}" \
+              --title "Offline MariaDB Binaries (arm64-v8a)" \
+              --notes "Prebuilt offline MariaDB runtime automatically bundled by the Build APK workflow."
+          fi

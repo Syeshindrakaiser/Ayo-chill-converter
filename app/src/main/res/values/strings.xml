@@ -23,7 +23,7 @@
     <string name="home_section_recent">RECENT ACTIVITY</string>
     <string name="home_view_all">View all</string>
     <string name="home_no_recent">No conversions yet. Pick a file to get started.</string>
-    <string name="home_desktop_note">Android runs native on-device engines (PdfRenderer, PdfDocument, ImageDecoder, and OOXML). Legacy .xls, scanned OCR, and PDF-to-DOCX stay desktop-only with LibreOffice.</string>
+    <string name="home_desktop_note">Runs fully offline on-device with native PDF, DOCX, XLSX, image, OCR, archive/media File Rescue, and a built-in MariaDB &amp; SQLite database terminal. Zero cloud uploads.</string>
 
     <!-- Convert -->
     <string name="convert_title">Convert files</string>

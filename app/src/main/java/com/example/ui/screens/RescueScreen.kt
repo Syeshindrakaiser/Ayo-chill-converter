@@ -117,15 +117,31 @@ fun RescueScreen(customTreeUri: String?) {
             modifier = Modifier.fillMaxWidth()
         )
 
-        Text(
-            text = log,
-            color = Color(0xFFE6E6E6),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 13.sp,
-            modifier = Modifier.fillMaxWidth().height(220.dp)
-                .background(Color(0xFF1E1E1E))
-                .verticalScroll(rememberScrollState()).padding(12.dp)
-        )
+        androidx.compose.material3.Surface(
+            shape = com.example.ui.components.AyoShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (busy) "Scanning & repairing…" else "Repair Report",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = log.ifBlank { "Choose a broken file below to inspect and salvage it offline." },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .verticalScroll(rememberScrollState())
+                )
+            }
+        }
 
         AyoButton(
             onClick = {

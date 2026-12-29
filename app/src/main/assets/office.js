@@ -328,27 +328,28 @@ function pager(out, W, H) {
 // Wide floating pictures squeeze text into a one-letter column: give them their own line
 async function wordFix(zip) {
   window.lifts = [];
-  // "No border" settings in lists are drawn by docx.js as boxes
-  for (const x of zip.file(/^word\/[^/]+\.xml$/)) zip.file(x.name, (await x.async('string')).replace(/<w:bdr w:val="(none|nil)"[^>]*\/>/g, ''));
+  for (const x of zip.file(/^word\/[^/]+\.xml$/i)) {
+    const raw = await x.async('string');
+    const cleaned = raw.replace(/<w:bdr w:val="(none|nil)"[^>]*\/>/g, '');
+    zip.file(x.name, cleaned);
+  }
   const f = zip.file('word/document.xml'); if (!f) return;
-  zip.file('word/document.xml', (await f.async('string')).replace(/<wp:anchor [\s\S]*?<\/wp:anchor>/g, a => {
+  let docXml = await f.async('string');
+  docXml = docXml.replace(/<wp:anchor [\s\S]*?<\/wp:anchor>/g, a => {
     if (+(a.match(/<wp:extent cx="(\d+)"/) || [0, 0])[1] < 3500000) return a;
     const up = a.match(/<wp:positionV[^>]*>\s*<wp:posOffset>-(\d+)/); window.lifts.push(up ? up[1] / 12700 : 0);
-    // The text in Word goes above and below these, never beside or across them
     return a.replace(/<wp:wrap(Square|Tight|Through)\b[^>]*?(\/>|>[\s\S]*?<\/wp:wrap\1>)/, '<wp:wrapTopAndBottom/>');
-  }));
+  });
+  zip.file('word/document.xml', docXml);
 }
 
 // docx.js only breaks at saved page breaks, so split long pages and repeat the header and footer
 async function paginate(out) {
   for (const e of out.querySelectorAll('[style*="font-family"]')) if (!/serif|mono|var\(/.test(e.style.fontFamily)) e.style.fontFamily += ', Arial, sans-serif';
-  // Word's "single" line is about 1.15 times the font size; docx.js uses 1.0, which moves page breaks
   for (const c of out.parentNode.querySelectorAll('style')) if (c.textContent.includes('docx')) c.textContent = c.textContent.replace(/line-height:\s*(\d*\.?\d+)(?=\s*[;}])/g, (m, n) => 'line-height: ' + (n * 1.15).toFixed(3));
   for (const e of out.querySelectorAll('[style*="line-height"]')) if (/^[\d.]+$/.test(e.style.lineHeight)) e.style.lineHeight = e.style.lineHeight * 1.15;
-  // Empty lines still take up space in Word
   for (const p of out.querySelectorAll('article p')) if (!p.textContent && !p.querySelector('img,svg,br')) p.append('\u200b');
   await Promise.all([...out.querySelectorAll('img')].map(i => i.decode().catch(() => {})));
-  // Word draws a wide picture after its line of text, lifted by its negative offset
   let n = 0;
   for (const img of out.querySelectorAll('article p img')) {
     const p = img.closest('p'), wrap = img.parentElement;
@@ -370,7 +371,6 @@ async function paginate(out) {
     const add = block => {
       box.append(block);
       if (box.offsetHeight <= max) return;
-      // A closing picture may use the blank lines above it, so it stays on this page
       if (block.querySelector('img')) {
         const hidden = [];
         for (let e = block.previousElementSibling; e && box.offsetHeight > max && !e.textContent.replace(/[\s\u200b]/g, '') && !e.querySelector('img'); e = e.previousElementSibling) { e.style.display = 'none'; hidden.push(e); }
@@ -383,7 +383,6 @@ async function paginate(out) {
         while (box.offsetHeight > max && block.rows.length > 1) rest.insertBefore(block.rows[block.rows.length - 1], rest.rows[0] || null);
         if (rest.rows.length) { next(); add(rest); }
       } else if (box.children.length > 1) {
-        // A heading moves to the next page together with what follows it
         const old = box, heads = [];
         block.remove();
         let room = block.dataset.lift ? block.dataset.lift * 4 / 3 + 30 : 0;
@@ -392,12 +391,10 @@ async function paginate(out) {
       }
     };
     blocks.forEach(add);
-    // A lifted picture must not climb into the header at the top of a new page
     for (let q = page; q; q = q === last ? null : q.nextElementSibling) for (const p of q.querySelectorAll('article p[data-lift]')) {
       const short = p.dataset.lift * 4 / 3 - (p.offsetTop - p.parentElement.offsetTop);
       if (short > 0) p.style.marginTop = short + 'px';
     }
-    // Drop pages that ended up holding only empty lines
     for (let q = last; q !== page; ) {
       const before = q.previousElementSibling, body = q.querySelector(':scope > article');
       if (!body.textContent.replace(/[\s\u200b]/g, '') && !body.querySelector('img,svg,table')) q.remove();
@@ -406,48 +403,454 @@ async function paginate(out) {
   }
 }
 
-// Grouped letterheads (logos, bars, text boxes) are skipped by docx.js, so draw them on every page
-async function groupArt(zip, out) {
-  const read = async n => zip.file(n) ? new DOMParser().parseFromString(await zip.file(n).async('string'), 'application/xml') : null;
-  const all = (n, t) => n ? [...n.getElementsByTagName(t)] : [], one = (n, t) => all(n, t)[0];
-  const num = (n, a) => +((n && n.getAttribute(a)) || 0);
-  const doc = await read('word/document.xml'), rels = await read('word/_rels/document.xml.rels');
-  for (const kind of ['header', 'footer']) {
-    const ref = all(doc, `w:${kind}Reference`).find(r => r.getAttribute('w:type') === 'default'); if (!ref) continue;
-    const name = all(rels, 'Relationship').find(r => r.getAttribute('Id') === ref.getAttribute('r:id')).getAttribute('Target');
-    const part = await read('word/' + name), links = await read(`word/_rels/${name}.rels`);
-    for (const anchor of all(part, 'wp:anchor')) {
-      const group = one(anchor, 'wpg:wgp'); if (!group) continue;
-      const at = t => +((one(one(anchor, t), 'wp:posOffset') || {}).textContent || 0);
-      const gx = one(one(group, 'wpg:grpSpPr'), 'a:xfrm'), co = one(gx, 'a:chOff'), ce = one(gx, 'a:chExt'), ge = one(gx, 'a:ext');
-      const sx = num(ge, 'cx') / num(ce, 'cx') || 1, sy = num(ge, 'cy') / num(ce, 'cy') || 1;
-      for (const item of group.children) {
-        const xf = one(item, 'a:xfrm'); if (!xf || item.localName === 'grpSpPr') continue;
-        const o = one(xf, 'a:off'), e = one(xf, 'a:ext'), el = document.createElement('div');
-        el.style.cssText = `position:absolute;overflow:hidden;line-height:1.15;white-space:nowrap;left:${(at('wp:positionH') + (num(o, 'x') - num(co, 'x')) * sx) / 12700}pt;top:${(at('wp:positionV') + (num(o, 'y') - num(co, 'y')) * sy) / 12700}pt;width:${num(e, 'cx') * sx / 12700}pt;height:${num(e, 'cy') * sy / 12700}pt`;
-        const blip = one(item, 'a:blip'), shape = one(item, 'wps:spPr');
-        if (blip) {
-          const rel = all(links, 'Relationship').find(r => r.getAttribute('Id') === blip.getAttribute('r:embed'));
-          const img = document.createElement('img'), path = 'word/' + rel.getAttribute('Target');
-          img.src = `data:image/${path.endsWith('png') ? 'png' : 'jpeg'};base64,` + await zip.file(path).async('base64');
-          img.style.cssText = 'width:100%;height:100%';
-          el.append(img);
-        }
-        const fill = shape && [...shape.children].find(c => c.localName === 'solidFill');
-        if (fill && one(fill, 'a:srgbClr')) el.style.background = '#' + one(fill, 'a:srgbClr').getAttribute('val');
-        for (const p of all(one(item, 'w:txbxContent'), 'w:p')) {
-          const line = document.createElement('div');
-          for (const r of all(p, 'w:r')) {
-            const span = document.createElement('span'), color = one(r, 'w:color');
-            span.textContent = all(r, 'w:t').map(t => t.textContent).join('');
-            span.style.cssText = `font:${one(r, 'w:b') ? 'bold ' : ''}${num(one(r, 'w:sz'), 'w:val') / 2 || 11}pt Carlito,Calibri,Arial,sans-serif;white-space:pre`;
-            if (color) span.style.color = '#' + color.getAttribute('w:val');
-            line.append(span);
-          }
-          el.append(line);
-        }
-        for (const page of out.querySelectorAll('section.docx')) { page.style.position = 'relative'; page.append(el.cloneNode(true)); }
+// Local-name XML helpers so Word, Google Docs, WPS, and LibreOffice prefixes all work
+const byLocal = (n, name) => n ? [...n.getElementsByTagName('*')].filter(e => e.localName === name) : [];
+const firstLocal = (n, name) => byLocal(n, name)[0] || null;
+const kidsLocal = (n, name) => n ? [...n.children].filter(e => e.localName === name) : [];
+const attrAny = (n, name) => {
+  if (!n || !n.attributes) return null;
+  for (const a of n.attributes) if (a.localName === name || a.name === name) return a.value;
+  return null;
+};
+const resolveZipPath = (partPath, target) => {
+  if (!target) return '';
+  if (target.startsWith('/')) return target.slice(1);
+  const dir = partPath.includes('/') ? partPath.slice(0, partPath.lastIndexOf('/')) : '';
+  return new URL(target, 'http://x/' + (dir ? dir + '/' : '')).pathname.slice(1);
+};
+const imageMime = path => {
+  const ext = (path.split('.').pop() || '').toLowerCase();
+  if (ext === 'jpg' || ext === 'jpeg') return 'jpeg';
+  if (ext === 'svg') return 'svg+xml';
+  if (ext === 'webp' || ext === 'gif' || ext === 'bmp' || ext === 'png') return ext;
+  return 'png';
+};
+const readRelMap = async (zip, partPath) => {
+  const i = partPath.lastIndexOf('/');
+  const dir = i >= 0 ? partPath.slice(0, i) : '';
+  const name = i >= 0 ? partPath.slice(i + 1) : partPath;
+  const f = zip.file((dir ? dir + '/' : '') + '_rels/' + name + '.rels');
+  const map = {};
+  if (!f) return map;
+  const doc = new DOMParser().parseFromString(await f.async('string'), 'application/xml');
+  for (const r of byLocal(doc, 'Relationship')) {
+    const id = attrAny(r, 'Id');
+    const target = attrAny(r, 'Target');
+    if (id && target && attrAny(r, 'TargetMode') !== 'External') {
+      map[id] = resolveZipPath(partPath, target);
+    }
+  }
+  return map;
+};
+const parseCssLenPt = (val) => {
+  if (!val) return 0;
+  const m = String(val).trim().match(/^(-?[\d.]+)(pt|px|in|cm|mm)?$/i);
+  if (!m) return 0;
+  const v = parseFloat(m[1]);
+  switch ((m[2] || 'pt').toLowerCase()) {
+    case 'px': return v * 0.75;
+    case 'in': return v * 72;
+    case 'cm': return v * 28.3465;
+    case 'mm': return v * 2.83465;
+    default: return v;
+  }
+};
+const parseStyleMap = (str) => {
+  const m = {};
+  (str || '').split(';').forEach(p => {
+    const idx = p.indexOf(':');
+    if (idx > 0) m[p.slice(0, idx).trim().toLowerCase()] = p.slice(idx + 1).trim();
+  });
+  return m;
+};
+const emuToPt = v => (+v || 0) / 12700;
+
+async function renderTxbxContent(txbx, container) {
+  for (const p of kidsLocal(txbx, 'p')) {
+    const line = document.createElement('div');
+    const pPr = kidsLocal(p, 'pPr')[0];
+    const jc = pPr && attrAny(kidsLocal(pPr, 'jc')[0], 'val');
+    const sp = pPr && kidsLocal(pPr, 'spacing')[0];
+    const aft = sp ? (+attrAny(sp, 'after') || 0) / 20 : 0;
+    const bef = sp ? (+attrAny(sp, 'before') || 0) / 20 : 0;
+    line.style.cssText = `text-align:${jc === 'center' ? 'center' : jc === 'right' ? 'right' : jc === 'both' ? 'justify' : 'left'};margin:${bef}pt 0 ${aft}pt;line-height:1.18;word-wrap:break-word;white-space:pre-wrap;min-height:1em`;
+    for (const r of p.children) {
+      if (r.localName === 'br') { line.append(document.createElement('br')); continue; }
+      if (r.localName !== 'r' && r.localName !== 'hyperlink') continue;
+      const runs = r.localName === 'hyperlink' ? kidsLocal(r, 'r') : [r];
+      for (const rn of runs) {
+        const text = byLocal(rn, 't').map(t => t.textContent).join('');
+        if (!text) continue;
+        const rPr = kidsLocal(rn, 'rPr')[0];
+        const szNode = rPr && kidsLocal(rPr, 'sz')[0];
+        const szPt = szNode ? (+attrAny(szNode, 'val') || 22) / 2 : 11;
+        const bold = !!(rPr && kidsLocal(rPr, 'b')[0] && attrAny(kidsLocal(rPr, 'b')[0], 'val') !== '0');
+        const italic = !!(rPr && kidsLocal(rPr, 'i')[0] && attrAny(kidsLocal(rPr, 'i')[0], 'val') !== '0');
+        const colorNode = rPr && kidsLocal(rPr, 'color')[0];
+        const colVal = colorNode && attrAny(colorNode, 'val');
+        const fontsNode = rPr && kidsLocal(rPr, 'rFonts')[0];
+        const face = fontsNode ? (attrAny(fontsNode, 'ascii') || attrAny(fontsNode, 'hAnsi') || 'Arial') : 'Arial';
+        const span = document.createElement('span');
+        span.textContent = text;
+        span.style.cssText = `font-family:"${face.replace(/"/g, '')}",Calibri,Arial,sans-serif;font-size:${szPt}pt;font-weight:${bold ? 'bold' : 'normal'};font-style:${italic ? 'italic' : 'normal'}` +
+          (colVal && /^[0-9a-f]{6}$/i.test(colVal) ? `;color:#${colVal}` : '');
+        line.append(span);
+      }
+    }
+    container.append(line);
+  }
+}
+
+async function renderDrawingNode(item, rels, zip, ox, oy, sx, sy, behind, pageEl, seenText, seenImgs) {
+  if (!item) return false;
+  if (item.localName === 'wgp') {
+    const grpPr = kidsLocal(item, 'grpSpPr')[0];
+    const gx = grpPr && firstLocal(grpPr, 'xfrm');
+    const co = gx && firstLocal(gx, 'chOff'), ce = gx && firstLocal(gx, 'chExt');
+    const go = gx && firstLocal(gx, 'off'), ge = gx && firstLocal(gx, 'ext');
+    const cx = +attrAny(ce, 'cx') || 1, cy = +attrAny(ce, 'cy') || 1;
+    const nsx = sx * ((+attrAny(ge, 'cx') || cx) / cx);
+    const nsy = sy * ((+attrAny(ge, 'cy') || cy) / cy);
+    const nox = ox + (+attrAny(go, 'x') || 0) * sx - (+attrAny(co, 'x') || 0) * nsx;
+    const noy = oy + (+attrAny(go, 'y') || 0) * sy - (+attrAny(co, 'y') || 0) * nsy;
+    let drew = false;
+    for (const child of item.children) {
+      if (child.localName === 'grpSpPr' || child.localName === 'nvGrpSpPr') continue;
+      if (await renderDrawingNode(child, rels, zip, nox, noy, nsx, nsy, behind, pageEl, seenText, seenImgs)) drew = true;
+    }
+    return drew;
+  }
+
+  const spPr = kidsLocal(item, 'spPr')[0] || firstLocal(item, 'spPr');
+  const xf = spPr && firstLocal(spPr, 'xfrm');
+  if (!xf) return false;
+  const o = firstLocal(xf, 'off'), e = firstLocal(xf, 'ext');
+  const leftPt = emuToPt(ox + (+attrAny(o, 'x') || 0) * sx);
+  const topPt = emuToPt(oy + (+attrAny(o, 'y') || 0) * sy);
+  let widthPt = emuToPt((+attrAny(e, 'cx') || 0) * sx);
+  let heightPt = emuToPt((+attrAny(e, 'cy') || 0) * sy);
+
+  const geom = spPr && firstLocal(spPr, 'prstGeom');
+  const prst = geom && attrAny(geom, 'prst');
+  const ln = spPr && kidsLocal(spPr, 'ln')[0];
+  const lnColorNode = ln && firstLocal(ln, 'srgbClr');
+  const lnColor = lnColorNode ? '#' + attrAny(lnColorNode, 'val') : '';
+  const lnWidthPt = ln ? Math.max(0.75, emuToPt(+attrAny(ln, 'w') || 9525)) : 0;
+
+  const isLine = prst === 'line' || prst === 'straightConnector1' || (widthPt < 0.5 && heightPt > 2) || (heightPt < 0.5 && widthPt > 2);
+  if (isLine && lnColor) {
+    if (widthPt < lnWidthPt) widthPt = lnWidthPt;
+    if (heightPt < lnWidthPt) heightPt = lnWidthPt;
+  }
+
+  const elBox = document.createElement('div');
+  elBox.style.cssText = `position:absolute;box-sizing:border-box;overflow:visible;left:${leftPt}pt;top:${topPt}pt;width:${Math.max(widthPt, 1)}pt;height:${Math.max(heightPt, 1)}pt;z-index:${behind ? 0 : 3};pointer-events:none`;
+  const rot = +attrAny(xf, 'rot') || 0;
+  if (rot) elBox.style.transform = `rotate(${rot / 60000}deg)`;
+
+  let drew = false;
+  const solidFill = spPr && kidsLocal(spPr, 'solidFill')[0];
+  const fillRgb = solidFill && firstLocal(solidFill, 'srgbClr');
+  if (fillRgb && attrAny(fillRgb, 'val')) {
+    elBox.style.background = '#' + attrAny(fillRgb, 'val');
+    drew = true;
+  }
+  if (isLine && lnColor) {
+    elBox.style.background = lnColor;
+    drew = true;
+  } else if (lnColor && !kidsLocal(ln, 'noFill')[0]) {
+    elBox.style.border = `${lnWidthPt}pt solid ${lnColor}`;
+    drew = true;
+  }
+  if (prst === 'ellipse') elBox.style.borderRadius = '50%';
+  if (prst === 'roundRect') elBox.style.borderRadius = '6pt';
+
+  const blip = firstLocal(item, 'blip');
+  if (blip) {
+    const rid = attrAny(blip, 'embed');
+    const path = rid && rels[rid];
+    const zf = path && zip.file(path);
+    if (zf && !seenImgs.has(path)) {
+      const b64 = await zf.async('base64');
+      const sig = b64.slice(-48);
+      if (!seenImgs.has(sig)) {
+        const img = document.createElement('img');
+        img.src = `data:image/${imageMime(path)};base64,` + b64;
+        img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block';
+        elBox.innerHTML = '';
+        elBox.append(img);
+        seenImgs.add(path);
+        seenImgs.add(sig);
+        drew = true;
       }
     }
   }
+
+  const txbx = firstLocal(item, 'txbxContent');
+  if (txbx) {
+    const txt = txbx.textContent.replace(/\s+/g, ' ').trim();
+    if (txt && !seenText.has(txt)) {
+      elBox.style.overflow = 'visible';
+      await renderTxbxContent(txbx, elBox);
+      seenText.add(txt);
+      drew = true;
+    }
+  }
+
+  if (drew) {
+    pageEl.style.position = 'relative';
+    elBox.dataset.ayoArt = '1';
+    pageEl.append(elBox);
+  }
+  return drew;
+}
+
+async function renderAnchorOnPages(anchor, rels, zip, targetPages, isBody, seenText, seenImgs) {
+  const behind = attrAny(anchor, 'behindDoc') === '1';
+  const extNode = kidsLocal(anchor, 'extent')[0];
+  const anchorW = emuToPt(attrAny(extNode, 'cx'));
+  const anchorH = emuToPt(attrAny(extNode, 'cy'));
+
+  const posH = kidsLocal(anchor, 'positionH')[0];
+  const posV = kidsLocal(anchor, 'positionV')[0];
+  const hRel = attrAny(posH, 'relativeFrom') || 'column';
+  const vRel = attrAny(posV, 'relativeFrom') || 'paragraph';
+  const hOff = +((kidsLocal(posH, 'posOffset')[0] || {}).textContent || 0);
+  const vOff = +((kidsLocal(posV, 'posOffset')[0] || {}).textContent || 0);
+  const hAlign = (kidsLocal(posH, 'align')[0] || {}).textContent || '';
+  const vAlign = (kidsLocal(posV, 'align')[0] || {}).textContent || '';
+
+  const graphicData = firstLocal(anchor, 'graphicData');
+  if (!graphicData) return false;
+  const rootGraphic = [...graphicData.children].find(c => ['wgp', 'wsp', 'pic'].includes(c.localName));
+  if (!rootGraphic) return false;
+  // Let docx.js keep owning simple inline/anchor body pics unless inside a group or shape
+  if (isBody && rootGraphic.localName === 'pic') return false;
+
+  let any = false;
+  for (const pageEl of targetPages) {
+    const cs = getComputedStyle(pageEl);
+    const pageWpt = (pageEl.offsetWidth || 816) * 0.75;
+    const pageHpt = (parseFloat(cs.minHeight) || pageEl.offsetHeight || 1056) * 0.75;
+    const padLpt = (parseFloat(cs.paddingLeft) || 0) * 0.75;
+    const padTpt = (parseFloat(cs.paddingTop) || 0) * 0.75;
+
+    let baseXpt = emuToPt(hOff);
+    let baseYpt = emuToPt(vOff);
+    if (hRel === 'margin' || hRel === 'column') baseXpt += padLpt;
+    if (vRel === 'margin') baseYpt += padTpt;
+    if (hAlign === 'center') baseXpt = (pageWpt - anchorW) / 2;
+    else if (hAlign === 'right') baseXpt = pageWpt - padLpt - anchorW;
+    if (vAlign === 'center') baseYpt = (pageHpt - anchorH) / 2;
+    else if (vAlign === 'bottom') baseYpt = pageHpt - anchorH;
+
+    // Fresh dedupe sets per page for repeating header/footer elements
+    const pText = isBody ? seenText : new Set(seenText);
+    const pImgs = isBody ? seenImgs : new Set(seenImgs);
+    const drew = await renderDrawingNode(
+      rootGraphic, rels, zip,
+      baseXpt * 12700, baseYpt * 12700, 1, 1,
+      behind, pageEl, pText, pImgs
+    );
+    if (drew) any = true;
+  }
+  return any;
+}
+
+async function renderVmlContainer(pict, rels, zip, pageEl, seenText, seenImgs) {
+  let drew = false;
+  const shapes = [...byLocal(pict, 'shape'), ...byLocal(pict, 'rect'), ...byLocal(pict, 'roundrect')];
+  for (const shape of shapes) {
+    const style = parseStyleMap(attrAny(shape, 'style'));
+    const leftPt = parseCssLenPt(style.left);
+    const topPt = parseCssLenPt(style.top);
+    const wPt = parseCssLenPt(style.width) || 120;
+    const hPt = parseCssLenPt(style.height) || 24;
+    const imgData = kidsLocal(shape, 'imagedata')[0] || firstLocal(shape, 'imagedata');
+    const tbNode = kidsLocal(shape, 'textbox')[0];
+    const txbx = (tbNode && firstLocal(tbNode, 'txbxContent')) || kidsLocal(shape, 'txbxContent')[0];
+
+    if (imgData) {
+      const rid = attrAny(imgData, 'id') || attrAny(imgData, 'href');
+      const path = rid && rels[rid];
+      const zf = path && zip.file(path);
+      if (zf && !seenImgs.has(path)) {
+        const b64 = await zf.async('base64');
+        const sig = b64.slice(-48);
+        if (!seenImgs.has(sig)) {
+          const box = document.createElement('div');
+          box.style.cssText = `position:absolute;left:${leftPt}pt;top:${topPt}pt;width:${wPt}pt;height:${hPt}pt;z-index:2;pointer-events:none`;
+          const img = document.createElement('img');
+          img.src = `data:image/${imageMime(path)};base64,` + b64;
+          img.style.cssText = 'width:100%;height:100%;object-fit:contain';
+          box.append(img);
+          box.dataset.ayoArt = '1';
+          pageEl.style.position = 'relative';
+          pageEl.append(box);
+          seenImgs.add(path);
+          seenImgs.add(sig);
+          drew = true;
+        }
+      }
+    }
+    if (txbx) {
+      const txt = txbx.textContent.replace(/\s+/g, ' ').trim();
+      if (txt && !seenText.has(txt)) {
+        const box = document.createElement('div');
+        box.style.cssText = `position:absolute;left:${leftPt}pt;top:${topPt}pt;width:${wPt}pt;min-height:${hPt}pt;z-index:3;pointer-events:none`;
+        await renderTxbxContent(txbx, box);
+        box.dataset.ayoArt = '1';
+        pageEl.style.position = 'relative';
+        pageEl.append(box);
+        seenText.add(txt);
+        drew = true;
+      }
+    }
+  }
+  return drew;
+}
+
+// Grouped letterheads, cover-page shapes, textboxes, and floating drawings skipped by docx.js
+async function groupArt(zip, out) {
+  const pages = [...out.querySelectorAll('section.docx')];
+  if (!pages.length) return;
+  const read = async n => {
+    const f = zip.file(n);
+    return f ? new DOMParser().parseFromString(await f.async('string'), 'application/xml') : null;
+  };
+  const doc = await read('word/document.xml');
+  if (!doc) return;
+  const docRels = await readRelMap(zip, 'word/document.xml');
+  const hasTitlePg = !!firstLocal(doc, 'titlePg');
+
+  const hasExistingText = (pageIdx, txt) => {
+    const norm = txt.replace(/\s+/g, ' ').trim();
+    if (!norm) return true;
+    const bodyText = pages[pageIdx].textContent.replace(/\s+/g, ' ');
+    return bodyText.includes(norm.slice(0, Math.min(28, norm.length)));
+  };
+
+  // 1. All headers and footers (first, default, even)
+  for (const kind of ['header', 'footer']) {
+    const refs = byLocal(doc, `${kind}Reference`);
+    for (const ref of refs) {
+      const type = (attrAny(ref, 'type') || 'default').toLowerCase();
+      const rid = attrAny(ref, 'id');
+      const partPath = rid && docRels[rid];
+      if (!partPath) continue;
+      const part = await read(partPath);
+      if (!part) continue;
+      const links = await readRelMap(zip, partPath);
+      const targets = type === 'first'
+        ? [pages[0]]
+        : (type === 'default' && hasTitlePg && pages.length > 1 ? pages.slice(1) : pages);
+      const hSeenText = new Set();
+      const hSeenImgs = new Set();
+      for (const anchor of byLocal(part, 'anchor')) {
+        await renderAnchorOnPages(anchor, links, zip, targets, false, hSeenText, hSeenImgs);
+      }
+    }
+  }
+
+  // 2. Cover-page and body grouped/shaped drawings & textboxes inside word/document.xml
+  const body = firstLocal(doc, 'body');
+  if (!body) return;
+  let pageIdx = 0;
+  const bodySeenImgs = new Set();
+  const bodySeenText = new Set();
+
+  // Record existing rendered image signatures (skip re-drawing pictures docx.js already placed)
+  for (const p of pages) {
+    for (const img of p.querySelectorAll('img')) {
+      if (img.src) bodySeenImgs.add(img.src.slice(-48));
+    }
+  }
+
+  const walkNode = async (node) => {
+    if (!node || node.nodeType !== 1) return;
+    const ln = node.localName;
+    if (ln === 'br' && attrAny(node, 'type') === 'page') {
+      if (pageIdx < pages.length - 1) pageIdx++;
+      return;
+    }
+    if (ln === 'lastRenderedPageBreak') {
+      if (pageIdx < pages.length - 1) pageIdx++;
+      return;
+    }
+    if (ln === 'AlternateContent') {
+      const choice = kidsLocal(node, 'Choice')[0];
+      const fallback = kidsLocal(node, 'Fallback')[0];
+      let drew = false;
+      if (choice) {
+        for (const anchor of byLocal(choice, 'anchor')) {
+          const txs = byLocal(anchor, 'txbxContent').map(t => t.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+          if (txs.length && txs.every(t => hasExistingText(pageIdx, t)) && !firstLocal(anchor, 'blip')) continue;
+          if (await renderAnchorOnPages(anchor, docRels, zip, [pages[pageIdx]], true, bodySeenText, bodySeenImgs)) drew = true;
+        }
+      }
+      if (!drew && fallback) {
+        for (const pict of byLocal(fallback, 'pict')) {
+          const txs = byLocal(pict, 'txbxContent').map(t => t.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+          if (txs.length && txs.every(t => hasExistingText(pageIdx, t)) && !firstLocal(pict, 'imagedata')) continue;
+          await renderVmlContainer(pict, docRels, zip, pages[pageIdx], bodySeenText, bodySeenImgs);
+        }
+      }
+      return;
+    }
+    if (ln === 'anchor') {
+      const txs = byLocal(node, 'txbxContent').map(t => t.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      if (txs.length && txs.every(t => hasExistingText(pageIdx, t)) && !firstLocal(node, 'blip')) return;
+      await renderAnchorOnPages(node, docRels, zip, [pages[pageIdx]], true, bodySeenText, bodySeenImgs);
+      return;
+    }
+    if (ln === 'pict') {
+      const txs = byLocal(node, 'txbxContent').map(t => t.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      if (txs.length && txs.every(t => hasExistingText(pageIdx, t)) && !firstLocal(node, 'imagedata')) return;
+      await renderVmlContainer(node, docRels, zip, pages[pageIdx], bodySeenText, bodySeenImgs);
+      return;
+    }
+    for (const c of node.children) await walkNode(c);
+  };
+  await walkNode(body);
+}
+
+// Guarantee a readable fallback when docx.js + groupArt still leave the document body blank
+async function ensureDocxVisible(zip, out) {
+  const pages = [...out.querySelectorAll('section.docx')];
+  const hasArt = !!out.querySelector('[data-ayo-art="1"]');
+  const renderedImgs = out.querySelectorAll('img').length;
+  const renderedTextLen = pages
+    .map(p => (p.querySelector(':scope > article')?.textContent || '').replace(/[\s\u200b]/g, ''))
+    .join('').length;
+  if (renderedTextLen > 24 || renderedImgs > 0 || hasArt) return;
+
+  const docFile = zip.file('word/document.xml');
+  if (!docFile) return;
+  const doc = new DOMParser().parseFromString(await docFile.async('string'), 'application/xml');
+  const paras = byLocal(doc, 'p')
+    .map(p => byLocal(p, 't').map(t => t.textContent).join('').trim())
+    .filter(Boolean);
+  const media = zip.file(/^word\/media\//i).filter(f => /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(f.name));
+  if (!paras.length && !media.length) return;
+
+  const card = document.createElement('section');
+  card.className = 'docx';
+  card.style.cssText = 'background:#fff;width:612pt;min-height:792pt;padding:42pt;box-sizing:border-box;font-family:Calibri,Arial,sans-serif;color:#1e293b;margin:0 auto 10px';
+  const note = document.createElement('div');
+  note.textContent = 'Recovered document content';
+  note.style.cssText = 'font-size:10pt;color:#64748b;margin-bottom:14pt;padding-bottom:6pt;border-bottom:1px solid #e2e8f0';
+  card.append(note);
+  for (const m of media.slice(0, 12)) {
+    const img = document.createElement('img');
+    img.src = `data:image/${imageMime(m.name)};base64,` + await m.async('base64');
+    img.style.cssText = 'max-width:100%;max-height:280pt;display:block;margin:10pt auto;object-fit:contain';
+    card.append(img);
+  }
+  for (const txt of paras) {
+    const p = document.createElement('p');
+    p.textContent = txt;
+    p.style.cssText = 'font-size:12pt;line-height:1.35;margin:6pt 0;white-space:pre-wrap';
+    card.append(p);
+  }
+  out.append(card);
 }

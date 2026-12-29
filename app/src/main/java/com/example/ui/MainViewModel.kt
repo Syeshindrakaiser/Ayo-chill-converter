@@ -22,7 +22,9 @@ import com.example.data.ConversionRecord
 import com.example.data.ConversionRepository
 import com.example.data.SettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class HistoryFilter(val label: String) {
     ALL("All"),
@@ -117,6 +120,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    private val _refreshTick = MutableStateFlow(System.currentTimeMillis())
+    val refreshTick: StateFlow<Long> = _refreshTick.asStateFlow()
+
+    private var lastAutoRefreshMs: Long = 0L
     private var conversionJob: Job? = null
 
     fun currentLocationLabel(): String {
@@ -437,5 +447,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeToast() {
         _toastMessage.value = null
+    }
+
+    /**
+     * Refreshes relative timestamps and safely re-inspects queued file metadata off the main thread.
+     * Room's Flow already pushes new/deleted history entries automatically with zero polling.
+     * When [fromAutoResume] is true, enforces a 15-second cooldown to protect battery life.
+     */
+    fun refreshAppData(fromAutoResume: Boolean = false) {
+        if (_isRefreshing.value) return
+        val now = System.currentTimeMillis()
+        if (fromAutoResume && now - lastAutoRefreshMs < 15_000L) return
+        lastAutoRefreshMs = now
+
+        viewModelScope.launch {
+            _isRefreshing.value = !fromAutoResume
+            try {
+                _refreshTick.value = now
+                val current = _convertState.value
+                if (!current.isConverting && current.queue.isNotEmpty()) {
+                    val refreshed = withContext(Dispatchers.IO) {
+                        current.queue.mapNotNull { item ->
+                            runCatching { engine.inspectUri(item.uri) }.getOrNull()
+                        }
+                    }
+                    if (!_convertState.value.isConverting) {
+                        _convertState.update { state ->
+                            val targets = ConversionMatrix.commonTargetsFor(refreshed)
+                            val selected = state.selectedTarget?.takeIf { it in targets } ?: targets.firstOrNull()
+                            val canMerge = refreshed.size >= 2 && refreshed.all { it.category == FileCategory.IMAGE }
+                            val removedCount = (state.queue.size - refreshed.size).coerceAtLeast(0)
+                            state.copy(
+                                queue = refreshed,
+                                availableTargets = targets,
+                                selectedTarget = selected,
+                                mergeImagesToPdf = if (canMerge) state.mergeImagesToPdf else false,
+                                statusNotice = if (removedCount > 0) {
+                                    "$removedCount file(s) are no longer available and were removed."
+                                } else state.statusNotice
+                            )
+                        }
+                    }
+                }
+                if (!fromAutoResume) {
+                    delay(280)
+                }
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
     }
 }

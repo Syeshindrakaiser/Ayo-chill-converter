@@ -167,14 +167,15 @@ private fun unlock(c: Context, f: File, pass: String): View_ {
     return pdf(out)
 }
 
-private fun open(c: Context, uri: Uri): Pair<String, View_> {
+private fun open(c: Context, uri: Uri): Triple<String, String, View_> {
     val name = c.contentResolver.query(uri, null, null, null, null)?.use {
         if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
     } ?: uri.lastPathSegment ?: "file"
-    val declared = name.substringAfterLast('.', "").lowercase()
-    val f = File(c.cacheDir, "viewer.$declared")
+    val declared = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+    val f = File(c.cacheDir, if (declared.isNotEmpty()) "viewer.$declared" else "viewer.bin")
     c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
 
+    var resolvedExt = declared.ifEmpty { "file" }
     fun zip(read: (ZipFile) -> String) = View_.Words(ZipFile(f).use(read))
     fun view(ext: String): View_ = when (ext) {
         "pdf" -> try { pdf(f) } catch (e: SecurityException) { View_.Locked(f) }
@@ -203,11 +204,21 @@ private fun open(c: Context, uri: Uri): Pair<String, View_> {
         "html", "htm", "svg" -> View_.Html(f.readText())
         "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus", "oga", "mid", "midi", "amr", "mka", "m4v", "mov", "3g2", "mpg", "mpeg", "avi", "flv", "wmv" -> View_.Media(f)
         "csv", "tsv" -> View_.Web(csvPage(c.cacheDir, raw(f), ext))
-        // No extension, or one we don't know: go by what is inside
-        else -> com.example.sniff(f)?.takeIf { it != ext }?.let { view(it) }
-            ?: if (isText(f)) View_.Words(readPad(f)) else View_.Other(f)
+        // No extension, or one we don't know (e.g. .temp, .tmp): detect by real file content
+        else -> {
+            val detected = com.example.sniff(f)?.takeIf { it != ext }
+            if (detected != null) {
+                resolvedExt = detected
+                view(detected)
+            } else if (isText(f)) {
+                View_.Words(readPad(f))
+            } else {
+                View_.Other(f)
+            }
+        }
     }
-    return name to view(declared)
+    val viewResult = view(declared)
+    return Triple(name, resolvedExt, viewResult)
 }
 
 private fun extractAll(c: Context, a: View_.Archive, done: (Float) -> Unit): String {
@@ -322,10 +333,10 @@ private fun PdfPage(file: File, index: Int) {
 }
 
 @Composable
-private fun ViewerBar(title: String, actions: @Composable RowScope.() -> Unit) {
+private fun ViewerBar(title: String, badge: String, actions: @Composable RowScope.() -> Unit) {
     Surface(color = androidx.compose.ui.graphics.Color.White, shadowElevation = 3.dp) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(title.substringAfterLast('.', "file").take(4).uppercase(),
+            Text(badge.take(4).uppercase(),
                 Modifier.clip(RoundedCornerShape(10.dp)).background(AyoGradient).padding(horizontal = 6.dp, vertical = 4.dp),
                 color = androidx.compose.ui.graphics.Color.White, fontSize = 11.sp)
             Text(title, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1,
@@ -365,6 +376,7 @@ fun ViewerScreen() {
     val c = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("Viewer") }
+    var badge by remember { mutableStateOf("FILE") }
     var shown by remember { mutableStateOf<View_?>(null) }
     var apk by remember { mutableStateOf<ApkInfo?>(null) }
     fun show(uri: Uri) {
@@ -375,14 +387,15 @@ fun ViewerScreen() {
             title = "Opening…"
         }
         scope.launch {
-            val (n, v) = withContext(Dispatchers.IO) {
-                try { open(c, uri) } catch (e: Throwable) { "Viewer" to View_.Words("Cannot open: ${e.message}") }
+            val (n, ext, v) = withContext(Dispatchers.IO) {
+                try { open(c, uri) } catch (e: Throwable) { Triple("Viewer", "FILE", View_.Words("Cannot open: ${e.message}")) }
             }
             if (v is View_.Apk) {
                 apk = v.info
                 if (title == "Opening…") title = "Viewer"
             } else {
                 title = n
+                badge = ext.ifBlank { n.substringAfterLast('.', "file") }
                 shown = v
             }
         }
@@ -425,7 +438,7 @@ fun ViewerScreen() {
         MaterialTheme(colorScheme = lightColorScheme()) {
             Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color(0xFFE8E8E8)) {
                 Column {
-                    if (!full) ViewerBar(title) {
+                    if (!full) ViewerBar(title, badge) {
                         TileButton(Icons.Rounded.Fullscreen, "Full screen", Indigo) { full = true }
                         TileButton(Icons.Rounded.Close, "Close", CloseRed) { shown = null }
                     }
