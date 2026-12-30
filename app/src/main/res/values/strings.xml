@@ -47,18 +47,18 @@
     <string name="convert_batch_summary">Queued files (%1$d)</string>
     <string name="convert_unsupported_file">Not supported on Android yet</string>
 
-    <!-- History -->
-    <string name="history_title">Conversion history</string>
-    <string name="history_subtitle">Persistent local log stored only on this device.</string>
+    <!-- Recent -->
+    <string name="history_title">Recent</string>
+    <string name="history_subtitle">Files you opened, viewed, or converted locally.</string>
     <string name="history_search_hint">Search filename or format…</string>
     <string name="history_filter_all">All</string>
     <string name="history_filter_done">Completed</string>
     <string name="history_filter_failed">Failed</string>
-    <string name="history_empty_title">No conversion records yet</string>
-    <string name="history_empty_subtitle">Every file you convert locally will appear here with quick Open and Share actions.</string>
+    <string name="history_empty_title">No recent files yet</string>
+    <string name="history_empty_subtitle">Every file you open in Viewer or convert locally will appear here with quick Open and Share actions.</string>
     <string name="history_clear_all">Clear</string>
-    <string name="history_clear_confirm_title">Clear conversion history?</string>
-    <string name="history_clear_confirm_body">This removes history entries inside the app. Your converted files in storage will stay untouched.</string>
+    <string name="history_clear_confirm_title">Clear recent activity?</string>
+    <string name="history_clear_confirm_body">This removes recent entries inside the app. Your original and converted files on storage stay untouched.</string>
     <string name="history_action_cancel">Cancel</string>
     <string name="history_action_delete">Delete</string>
 

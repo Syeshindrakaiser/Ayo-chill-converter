@@ -160,7 +160,9 @@ fun YoHydrogenApp(
     val convertState by viewModel.convertState.collectAsStateWithLifecycle()
     val options by viewModel.options.collectAsStateWithLifecycle()
     val allHistory by viewModel.allHistory.collectAsStateWithLifecycle()
-    val filteredHistory by viewModel.filteredHistory.collectAsStateWithLifecycle()
+    val viewerItems by viewModel.viewerItems.collectAsStateWithLifecycle()
+    val filteredRecent by viewModel.filteredRecent.collectAsStateWithLifecycle()
+    val homeRecent by viewModel.homeRecent.collectAsStateWithLifecycle()
     val historyQuery by viewModel.historyQuery.collectAsStateWithLifecycle()
     val historyFilter by viewModel.historyFilter.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
@@ -342,10 +344,21 @@ fun YoHydrogenApp(
                     composable(Routes.CONVERT) {
                         ConvertScreen(
                             uiState = convertState,
-                            recent = allHistory.filter { it.isCompleted }.take(5),
-                            onOpenRecent = { rec ->
-                                rec.outputUris.firstOrNull()?.let { u ->
-                                    viewModel.openFile(Uri.parse(u), rec.primaryMimeType)
+                            recent = homeRecent,
+                            onOpenRecent = { entry ->
+                                when (entry) {
+                                    is com.example.ui.RecentEntry.Converted -> {
+                                        entry.record.outputUris.firstOrNull()?.let { u ->
+                                            viewModel.openFile(Uri.parse(u), entry.record.primaryMimeType)
+                                        }
+                                    }
+                                    is com.example.ui.RecentEntry.Viewed -> {
+                                        val localUri = viewModel.localUriForViewed(entry.file)
+                                        if (localUri != null) {
+                                            viewRequest.value = localUri
+                                            navigateTo(Routes.VIEWER)
+                                        }
+                                    }
                                 }
                             },
                             outputLocationLabel = locationLabel,
@@ -371,8 +384,8 @@ fun YoHydrogenApp(
 
                     composable(Routes.HISTORY) {
                         HistoryScreen(
-                            records = filteredHistory,
-                            totalRecordCount = allHistory.size,
+                            entries = filteredRecent,
+                            totalEntryCount = allHistory.size + viewerItems.size,
                             query = historyQuery,
                             filter = historyFilter,
                             onQueryChange = viewModel::setHistoryQuery,
@@ -388,6 +401,15 @@ fun YoHydrogenApp(
                                 viewModel.shareFile(Uri.parse(uriStr), rec.primaryMimeType, name)
                             },
                             onDeleteRecord = viewModel::deleteHistoryItem,
+                            onOpenViewed = { file ->
+                                val localUri = viewModel.localUriForViewed(file)
+                                if (localUri != null) {
+                                    viewRequest.value = localUri
+                                    navigateTo(Routes.VIEWER)
+                                }
+                            },
+                            onShareViewed = viewModel::shareViewedItem,
+                            onDeleteViewed = viewModel::deleteViewedItem,
                             onClearAll = viewModel::clearHistory,
                             isRefreshing = isRefreshing,
                             refreshTick = refreshTick,

@@ -5,8 +5,9 @@ import com.example.ui.components.AyoTextButton
 import com.example.ui.components.GradientHeader
 import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -54,7 +57,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.converter.FileFormatUtils
 import com.example.data.ConversionRecord
+import com.example.data.ViewerSavedFile
 import com.example.ui.HistoryFilter
+import com.example.ui.RecentEntry
 import com.example.ui.components.FormatExtensionBadge
 import com.example.ui.components.formatAccentColor
 import com.example.ui.theme.StatusError
@@ -62,8 +67,8 @@ import com.example.ui.theme.StatusSuccess
 
 @Composable
 fun HistoryScreen(
-    records: List<ConversionRecord>,
-    totalRecordCount: Int,
+    entries: List<RecentEntry>,
+    totalEntryCount: Int,
     query: String,
     filter: HistoryFilter,
     onQueryChange: (String) -> Unit,
@@ -71,6 +76,9 @@ fun HistoryScreen(
     onOpenRecord: (ConversionRecord) -> Unit,
     onShareRecord: (ConversionRecord) -> Unit,
     onDeleteRecord: (Long) -> Unit,
+    onOpenViewed: (ViewerSavedFile) -> Unit,
+    onShareViewed: (ViewerSavedFile) -> Unit,
+    onDeleteViewed: (String) -> Unit,
     onClearAll: () -> Unit,
     isRefreshing: Boolean = false,
     refreshTick: Long = 0L,
@@ -128,7 +136,7 @@ fun HistoryScreen(
                     ) {
                         GradientHeader(stringResource(R.string.history_title), stringResource(R.string.history_subtitle))
                     }
-                    if (totalRecordCount > 0) {
+                    if (totalEntryCount > 0) {
                         AyoTextButton(
                             onClick = { showClearDialog = true },
                             modifier = Modifier.testTag("history_clear_button")
@@ -149,7 +157,7 @@ fun HistoryScreen(
                 }
             }
 
-            if (totalRecordCount > 0) {
+            if (totalEntryCount > 0) {
                 item {
                     OutlinedTextField(
                         value = query,
@@ -182,12 +190,15 @@ fun HistoryScreen(
                 }
 
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         HistoryFilter.entries.forEach { itemFilter ->
                             FilterChip(
                                 selected = filter == itemFilter,
                                 onClick = { onFilterChange(itemFilter) },
-                                label = { Text(itemFilter.label) },
+                                label = { Text(itemFilter.label, maxLines = 1) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.primary,
                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary
@@ -201,7 +212,7 @@ fun HistoryScreen(
                 }
             }
 
-            if (records.isEmpty()) {
+            if (entries.isEmpty()) {
                 item {
                     Surface(
                         modifier = Modifier
@@ -225,7 +236,7 @@ fun HistoryScreen(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = if (totalRecordCount == 0) {
+                                text = if (totalEntryCount == 0) {
                                     stringResource(R.string.history_empty_title)
                                 } else {
                                     "No matching entries"
@@ -236,7 +247,7 @@ fun HistoryScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = if (totalRecordCount == 0) {
+                                text = if (totalEntryCount == 0) {
                                     stringResource(R.string.history_empty_subtitle)
                                 } else {
                                     "Try clearing your search or switching the filter chip."
@@ -249,13 +260,111 @@ fun HistoryScreen(
                     }
                 }
             } else {
-                items(records, key = { it.id }) { record ->
-                    HistoryRecordCard(
-                        record = record,
-                        refreshTick = refreshTick,
-                        onOpen = { onOpenRecord(record) },
-                        onShare = { onShareRecord(record) },
-                        onDelete = { onDeleteRecord(record.id) }
+                items(entries, key = { it.stableKey }) { entry ->
+                    when (entry) {
+                        is RecentEntry.Viewed -> RecentViewedCard(
+                            file = entry.file,
+                            refreshTick = refreshTick,
+                            onOpen = { onOpenViewed(entry.file) },
+                            onShare = { onShareViewed(entry.file) },
+                            onDelete = { onDeleteViewed(entry.file.id) }
+                        )
+                        is RecentEntry.Converted -> HistoryRecordCard(
+                            record = entry.record,
+                            refreshTick = refreshTick,
+                            onOpen = { onOpenRecord(entry.record) },
+                            onShare = { onShareRecord(entry.record) },
+                            onDelete = { onDeleteRecord(entry.record.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentViewedCard(
+    file: ViewerSavedFile,
+    refreshTick: Long,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val relTime = remember(file.lastOpenedAt, refreshTick) {
+        DateUtils.getRelativeTimeSpanString(
+            file.lastOpenedAt,
+            System.currentTimeMillis(),
+            DateUtils.MINUTE_IN_MILLIS
+        ).toString()
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FormatExtensionBadge(
+                    label = file.extension,
+                    accentColor = formatAccentColor(file.extension)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = file.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Opened in Viewer · ${FileFormatUtils.formatBytes(file.sizeBytes)} · $relTime",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.Visibility,
+                    contentDescription = "Opened in Viewer",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onOpen) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "Open in Viewer",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = onShare) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = "Share file",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = "Remove from recent",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

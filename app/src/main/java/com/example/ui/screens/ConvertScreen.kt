@@ -100,8 +100,8 @@ fun ConvertScreen(
     onOpenOutput: (OutputFileRef) -> Unit,
     onShareOutput: (OutputFileRef) -> Unit,
     modifier: Modifier = Modifier,
-    recent: List<com.example.data.ConversionRecord> = emptyList(),
-    onOpenRecent: (com.example.data.ConversionRecord) -> Unit = {},
+    recent: List<com.example.ui.RecentEntry> = emptyList(),
+    onOpenRecent: (com.example.ui.RecentEntry) -> Unit = {},
     isRefreshing: Boolean = false,
     onRefresh: () -> Unit = {}
 ) {
@@ -508,22 +508,32 @@ fun ConvertScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                items(recent, key = { "recent_${it.id}" }) { rec ->
+                items(recent, key = { "recent_${it.stableKey}" }) { entry ->
+                    val title = when (entry) {
+                        is com.example.ui.RecentEntry.Converted ->
+                            entry.record.outputNames.firstOrNull() ?: entry.record.sourceName
+                        is com.example.ui.RecentEntry.Viewed -> entry.file.displayName
+                    }
+                    val subtitle = when (entry) {
+                        is com.example.ui.RecentEntry.Converted -> "Converted · ${entry.record.sourceName}"
+                        is com.example.ui.RecentEntry.Viewed ->
+                            "Opened in Viewer · ${FileFormatUtils.formatBytes(entry.file.sizeBytes)}"
+                    }
                     Surface(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenRecent(rec) },
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenRecent(entry) },
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text(
-                                text = rec.outputNames.firstOrNull() ?: rec.sourceName,
+                                text = title,
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "From ${rec.sourceName}",
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

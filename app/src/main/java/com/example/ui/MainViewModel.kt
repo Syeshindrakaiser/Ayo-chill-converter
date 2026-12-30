@@ -39,8 +39,24 @@ import kotlinx.coroutines.withContext
 
 enum class HistoryFilter(val label: String) {
     ALL("All"),
-    COMPLETED("Completed"),
+    VIEWED("Opened"),
+    CONVERTED("Converted"),
     FAILED("Failed")
+}
+
+sealed interface RecentEntry {
+    val stableKey: String
+    val timestamp: Long
+
+    data class Viewed(val file: ViewerSavedFile) : RecentEntry {
+        override val stableKey: String = "viewed_${file.id}"
+        override val timestamp: Long = file.lastOpenedAt
+    }
+
+    data class Converted(val record: ConversionRecord) : RecentEntry {
+        override val stableKey: String = "conv_${record.id}"
+        override val timestamp: Long = record.timestamp
+    }
 }
 
 sealed interface BatchResultState {
@@ -100,14 +116,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _historyFilter = MutableStateFlow(HistoryFilter.ALL)
     val historyFilter: StateFlow<HistoryFilter> = _historyFilter.asStateFlow()
 
-    val filteredHistory: StateFlow<List<ConversionRecord>> = combine(
-        allHistory, _historyQuery, _historyFilter
-    ) { records, query, filter ->
+    val filteredRecent: StateFlow<List<RecentEntry>> = combine(
+        allHistory, viewerItems, _historyQuery, _historyFilter
+    ) { records, viewed, query, filter ->
         val trimmed = query.trim().lowercase()
-        records.filter { record ->
+        val convEntries = records.filter { record ->
             val matchesFilter = when (filter) {
                 HistoryFilter.ALL -> true
-                HistoryFilter.COMPLETED -> record.isCompleted
+                HistoryFilter.VIEWED -> false
+                HistoryFilter.CONVERTED -> record.isCompleted
                 HistoryFilter.FAILED -> !record.isCompleted
             }
             val matchesQuery = trimmed.isEmpty() ||
@@ -116,7 +133,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 record.targetExt.lowercase().contains(trimmed) ||
                 record.outputNamesCsv.lowercase().contains(trimmed)
             matchesFilter && matchesQuery
-        }
+        }.map { RecentEntry.Converted(it) }
+
+        val viewedEntries = viewed.filter { item ->
+            val matchesFilter = when (filter) {
+                HistoryFilter.ALL, HistoryFilter.VIEWED -> true
+                HistoryFilter.CONVERTED, HistoryFilter.FAILED -> false
+            }
+            val matchesQuery = trimmed.isEmpty() ||
+                item.displayName.lowercase().contains(trimmed) ||
+                item.extension.lowercase().contains(trimmed)
+            matchesFilter && matchesQuery
+        }.map { RecentEntry.Viewed(it) }
+
+        (convEntries + viewedEntries).sortedByDescending { it.timestamp }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val homeRecent: StateFlow<List<RecentEntry>> = combine(
+        allHistory, viewerItems
+    ) { records, viewed ->
+        val conv = records.filter { it.isCompleted }.map { RecentEntry.Converted(it) }
+        val opened = viewed.map { RecentEntry.Viewed(it) }
+        (conv + opened).sortedByDescending { it.timestamp }.take(5)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _convertState = MutableStateFlow(ConvertUiState())
@@ -395,10 +433,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteViewedItem(id: String) {
+        viewModelScope.launch {
+            viewerLibrary.deleteSavedItem(id)
+        }
+    }
+
+    fun shareViewedItem(file: ViewerSavedFile) {
+        val shareUri = viewerLibrary.shareUriFor(file)
+        if (shareUri == null) {
+            _toastMessage.value = "Saved file is no longer available."
+            return
+        }
+        shareFile(shareUri, "*/*", file.displayName)
+    }
+
+    fun localUriForViewed(file: ViewerSavedFile): Uri? {
+        val local = viewerLibrary.localFileFor(file)
+        return if (local.exists()) Uri.fromFile(local) else null
+    }
+
     fun clearHistory() {
         viewModelScope.launch {
             repository.clearAll()
-            _toastMessage.value = "History cleared. Your saved files remain untouched."
+            viewerLibrary.clearAll()
+            _toastMessage.value = "Recent cleared. Your files on device storage stay untouched."
         }
     }
 

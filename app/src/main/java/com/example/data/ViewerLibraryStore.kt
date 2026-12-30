@@ -250,6 +250,14 @@ class ViewerLibraryStore(
         }
     }
 
+    fun findByLocalUri(uri: Uri): ViewerSavedFile? {
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val fileName = uri.path?.let { File(it).name } ?: return null
+            return _items.value.firstOrNull { it.localFileName == fileName }
+        }
+        return null
+    }
+
     suspend fun deleteSavedItem(id: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val list = loadIndexSnapshot().toMutableList()
@@ -259,6 +267,16 @@ class ViewerLibraryStore(
             runCatching { localFileFor(removed).delete() }
             saveAndPublishLocked(list)
             true
+        }
+    }
+
+    suspend fun clearAll() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val list = loadIndexSnapshot()
+            for (item in list) {
+                runCatching { localFileFor(item).delete() }
+            }
+            saveAndPublishLocked(emptyList())
         }
     }
 

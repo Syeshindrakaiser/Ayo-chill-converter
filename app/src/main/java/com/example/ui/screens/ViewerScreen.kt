@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.app.Activity
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -13,12 +12,7 @@ import android.webkit.WebView
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
-import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -63,9 +57,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.SettingsStore
-import com.example.data.ViewerDeleteOriginalResult
-import com.example.data.ViewerImportStatus
 import com.example.data.ViewerLibraryStore
 import com.example.data.ViewerSavedFile
 import com.example.data.ViewerUpdateResult
@@ -416,54 +407,16 @@ fun ViewerScreen(
     val c = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val library = remember(c) { ViewerLibraryStore.getInstance(c) }
-    val settingsStore = remember(c) { SettingsStore(c) }
     val savedItems by library.items.collectAsStateWithLifecycle()
-    val autoSaveEnabled by settingsStore.autoSaveViewerFiles.collectAsStateWithLifecycle()
 
     var title by remember { mutableStateOf("Viewer") }
     var badge by remember { mutableStateOf("FILE") }
     var shown by remember { mutableStateOf<View_?>(null) }
     var apk by remember { mutableStateOf<ApkInfo?>(null) }
 
-    var activeSavedId by remember { mutableStateOf<String?>(null) }
-    var activeTempFile by remember { mutableStateOf<File?>(null) }
-    var activeSourceUri by remember { mutableStateOf<Uri?>(null) }
-    var activeExt by remember { mutableStateOf("file") }
-
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(ViewerLibraryFilter.ALL) }
     var listNotice by remember { mutableStateOf<String?>(null) }
-
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var updateBusy by remember { mutableStateOf(false) }
-    var updateDialogNote by remember { mutableStateOf<String?>(null) }
-    var viewerBanner by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
-
-    val activeSavedItem = remember(savedItems, activeSavedId) {
-        activeSavedId?.let { id -> savedItems.firstOrNull { it.id == id } }
-    }
-
-    val consentLauncher = rememberLauncherForActivityResult(StartIntentSenderForResult()) { result ->
-        val id = pendingDeleteId
-        pendingDeleteId = null
-        if (result.resultCode == Activity.RESULT_OK && id != null) {
-            scope.launch {
-                library.markOriginalDeleted(id)
-                val msg = "Original removed — kept offline in Ayo Converter."
-                updateDialogNote = msg
-                viewerBanner = msg
-                listNotice = msg
-            }
-        }
-    }
-
-    LaunchedEffect(viewerBanner) {
-        if (viewerBanner != null) {
-            delay(3200)
-            viewerBanner = null
-        }
-    }
 
     fun showSaved(item: ViewerSavedFile) {
         val localFile = library.localFileFor(item)
@@ -478,8 +431,6 @@ fun ViewerScreen(
         }
         shown = null
         title = "Opening…"
-        viewerBanner = null
-        updateDialogNote = null
         scope.launch {
             val opened = withContext(Dispatchers.IO) {
                 try {
@@ -495,15 +446,7 @@ fun ViewerScreen(
             } else {
                 title = opened.name
                 badge = opened.resolvedExt.ifBlank { item.extension }
-                activeSavedId = item.id
-                activeTempFile = localFile
-                activeSourceUri = item.sourceUri?.let(Uri::parse)
-                activeExt = opened.resolvedExt
                 shown = opened.view
-            }
-            // Non-blocking metadata check so the floating Update button highlights if original changed
-            if (!item.originalDeleted && !item.sourceUri.isNullOrBlank()) {
-                library.checkExternalUpdates()
             }
         }
     }
@@ -514,8 +457,6 @@ fun ViewerScreen(
         if (uri.path?.endsWith(".apk", true) != true) {
             shown = null
             title = "Opening…"
-            viewerBanner = null
-            updateDialogNote = null
         }
         scope.launch {
             val opened = withContext(Dispatchers.IO) {
@@ -534,91 +475,24 @@ fun ViewerScreen(
                     sourceFile = opened.rawFile,
                     displayName = opened.name,
                     resolvedExt = opened.resolvedExt,
-                    autoSave = autoSaveEnabled
+                    autoSave = true
                 )
                 title = outcome.item?.displayName ?: opened.name
                 badge = opened.resolvedExt.ifBlank { opened.name.substringAfterLast('.', "file") }
-                activeSavedId = outcome.item?.id
-                activeTempFile = outcome.item?.let { library.localFileFor(it) } ?: opened.rawFile
-                activeSourceUri = uri
-                activeExt = opened.resolvedExt
-                viewerBanner = when (outcome.status) {
-                    ViewerImportStatus.SAVED_NEW -> "Saved locally in Viewer"
-                    ViewerImportStatus.ALREADY_SAVED_DEDUPED -> "Already saved (reused — no duplicate)"
-                    ViewerImportStatus.UPDATED_FROM_ORIGINAL -> "Updated saved copy from original"
-                    ViewerImportStatus.SKIPPED_TOO_LARGE -> "Opened (>150 MB — tap Save local if needed)"
-                    ViewerImportStatus.NOT_SAVED -> null
-                }
                 shown = opened.view
             }
         }
     }
 
-    fun handleUpdateFromOriginal(target: ViewerSavedFile) {
-        updateBusy = true
-        updateDialogNote = null
+    fun refreshSavedItem(target: ViewerSavedFile) {
         scope.launch {
-            when (val res = library.updateCopyFromOriginal(target.id)) {
-                is ViewerUpdateResult.Updated -> {
-                    val msg = "Updated local copy from original."
-                    updateDialogNote = msg
-                    viewerBanner = msg
-                    listNotice = msg
-                    if (shown != null && activeSavedId == target.id) {
-                        showSaved(res.item)
-                    }
-                }
-                is ViewerUpdateResult.AlreadyUpToDate -> {
-                    val msg = "Local copy already matches the original."
-                    updateDialogNote = msg
-                    viewerBanner = msg
-                    listNotice = msg
-                }
-                ViewerUpdateResult.NoSourceLinked -> {
-                    val msg = "No linked external original file."
-                    updateDialogNote = msg
-                    listNotice = msg
-                }
-                ViewerUpdateResult.SourceUnavailable -> {
-                    val msg = "Original file is no longer accessible."
-                    updateDialogNote = msg
-                    listNotice = msg
-                }
-                is ViewerUpdateResult.Error -> {
-                    updateDialogNote = res.message
-                    listNotice = res.message
-                }
+            listNotice = when (val res = library.updateCopyFromOriginal(target.id)) {
+                is ViewerUpdateResult.Updated -> "Updated ${res.item.displayName}."
+                is ViewerUpdateResult.AlreadyUpToDate -> "${res.item.displayName} is already up to date."
+                ViewerUpdateResult.NoSourceLinked -> "No external original linked."
+                ViewerUpdateResult.SourceUnavailable -> "Original file is no longer accessible."
+                is ViewerUpdateResult.Error -> res.message
             }
-            updateBusy = false
-        }
-    }
-
-    fun handleDeleteOriginal(target: ViewerSavedFile) {
-        updateBusy = true
-        updateDialogNote = null
-        scope.launch {
-            when (val res = library.deleteOriginalExternalFile(target.id)) {
-                is ViewerDeleteOriginalResult.Deleted -> {
-                    val msg = "Original deleted — kept offline in Ayo."
-                    updateDialogNote = msg
-                    viewerBanner = msg
-                    listNotice = msg
-                }
-                is ViewerDeleteOriginalResult.NeedsSystemConsent -> {
-                    pendingDeleteId = target.id
-                    consentLauncher.launch(IntentSenderRequest.Builder(res.intentSender).build())
-                }
-                ViewerDeleteOriginalResult.NoSourceLinked -> {
-                    val msg = "No external original linked."
-                    updateDialogNote = msg
-                    listNotice = msg
-                }
-                is ViewerDeleteOriginalResult.UnsupportedByProvider -> {
-                    updateDialogNote = res.reason
-                    listNotice = res.reason
-                }
-            }
-            updateBusy = false
         }
     }
 
@@ -626,7 +500,8 @@ fun ViewerScreen(
     val request = com.example.viewRequest.value
     LaunchedEffect(request) {
         if (request != null) {
-            show(request)
+            val saved = library.findByLocalUri(request)
+            if (saved != null) showSaved(saved) else show(request)
             com.example.viewRequest.value = null
         }
     }
@@ -650,7 +525,7 @@ fun ViewerScreen(
             Modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            GradientHeader("Viewer", "Open & keep documents ready offline")
+            GradientHeader("Viewer", "Recently viewed files stay ready offline")
             Button(
                 onClick = { picker.launch(arrayOf("*/*")) },
                 modifier = Modifier
@@ -694,15 +569,12 @@ fun ViewerScreen(
                     items = savedItems,
                     query = query,
                     filter = filter,
-                    autoSaveEnabled = autoSaveEnabled,
                     refreshTick = refreshTick,
                     onQueryChange = { query = it },
                     onFilterChange = { filter = it },
-                    onToggleAutoSave = { settingsStore.setAutoSaveViewerFiles(it) },
                     onOpenSaved = { showSaved(it) },
                     onTogglePin = { item -> scope.launch { library.togglePin(item.id) } },
-                    onUpdateFromOriginal = { handleUpdateFromOriginal(it) },
-                    onDeleteOriginal = { handleDeleteOriginal(it) },
+                    onRefreshFromOriginal = { refreshSavedItem(it) },
                     onSendToConvert = { item ->
                         library.shareUriFor(item)?.let(onSendToConvert)
                     },
@@ -714,7 +586,7 @@ fun ViewerScreen(
                     onRemoveSaved = { item ->
                         scope.launch {
                             library.deleteSavedItem(item.id)
-                            listNotice = "Removed ${item.displayName} from Viewer."
+                            listNotice = "Removed ${item.displayName} from Recently Viewed."
                         }
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth()
@@ -738,8 +610,7 @@ fun ViewerScreen(
         }
         MaterialTheme(colorScheme = lightColorScheme()) {
             Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color(0xFFE8E8E8)) {
-                Box(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
                         if (!full) ViewerBar(title, badge) {
                             TileButton(Icons.Rounded.Fullscreen, "Full screen", Indigo) { full = true }
                             TileButton(Icons.Rounded.Close, "Close", CloseRed) { shown = null }
@@ -829,107 +700,9 @@ fun ViewerScreen(
                             )
                         }
                     }
-
-                    AnimatedVisibility(
-                        visible = viewerBanner != null && !full,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 60.dp, start = 16.dp, end = 16.dp)
-                    ) {
-                        viewerBanner?.let { msg ->
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = androidx.compose.ui.graphics.Color(0xFF0F172A).copy(alpha = 0.9f),
-                                contentColor = androidx.compose.ui.graphics.Color.White,
-                                shadowElevation = 4.dp
-                            ) {
-                                Text(
-                                    text = msg,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (!full) {
-                        FloatingUpdatePill(
-                            savedItem = activeSavedItem,
-                            busy = updateBusy,
-                            onClick = {
-                                updateDialogNote = null
-                                showUpdateDialog = true
-                            },
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .navigationBarsPadding()
-                                .padding(14.dp)
-                        )
-                    }
                 }
             }
         }
-
-        if (showUpdateDialog) {
-            ViewerCopyOptionsDialog(
-                fileName = title,
-                savedItem = activeSavedItem,
-                busy = updateBusy,
-                statusNote = updateDialogNote,
-                onSaveNow = {
-                    val temp = activeTempFile ?: return@ViewerCopyOptionsDialog
-                    updateBusy = true
-                    scope.launch {
-                        val res = library.importOpenedFile(
-                            sourceUri = activeSourceUri,
-                            sourceFile = temp,
-                            displayName = title,
-                            resolvedExt = activeExt,
-                            autoSave = true,
-                            forceSave = true
-                        )
-                        activeSavedId = res.item?.id
-                        val msg = when (res.status) {
-                            ViewerImportStatus.ALREADY_SAVED_DEDUPED -> "Already saved in Viewer (no duplicate created)."
-                            ViewerImportStatus.UPDATED_FROM_ORIGINAL -> "Updated existing saved copy."
-                            else -> "Saved locally inside Viewer."
-                        }
-                        updateDialogNote = msg
-                        viewerBanner = msg
-                        updateBusy = false
-                    }
-                },
-                onUpdateFromOriginal = {
-                    activeSavedItem?.let { handleUpdateFromOriginal(it) }
-                },
-                onDeleteOriginal = {
-                    activeSavedItem?.let { handleDeleteOriginal(it) }
-                },
-                onSendToConvert = {
-                    val uriToConvert = activeSavedItem?.let { library.shareUriFor(it) } ?: activeSourceUri
-                    if (uriToConvert != null) {
-                        showUpdateDialog = false
-                        shown = null
-                        onSendToConvert(uriToConvert)
-                    }
-                },
-                onRemoveSavedCopy = {
-                    val id = activeSavedItem?.id ?: return@ViewerCopyOptionsDialog
-                    updateBusy = true
-                    scope.launch {
-                        library.deleteSavedItem(id)
-                        activeSavedId = null
-                        updateDialogNote = "Removed local copy from Viewer."
-                        viewerBanner = "Removed local copy"
-                        updateBusy = false
-                    }
-                },
-                onDismiss = { showUpdateDialog = false }
-            )
-        }
-    }
 
     apk?.let { ApkCard(it) { apk = null } }
 }
