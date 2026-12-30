@@ -3,9 +3,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-permissions:
-  contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,22 +12,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Bundle offline MariaDB binaries (if built)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          if [ -f app/src/main/jniLibs/arm64-v8a/libmariadbd.so ]; then
-            echo "Found MariaDB binaries in repository; bundling offline."
-          elif gh release download mariadb-binaries-latest -p mariadb-android-arm64-v8a.tar.gz -O /tmp/mariadb.tar.gz 2>/dev/null; then
-            mkdir -p /tmp/mariadb-out app/src/main/jniLibs/arm64-v8a app/src/main/assets/mariadb/share
-            tar -xzf /tmp/mariadb.tar.gz -C /tmp/mariadb-out
-            cp -r /tmp/mariadb-out/jniLibs/arm64-v8a/* app/src/main/jniLibs/arm64-v8a/
-            cp -r /tmp/mariadb-out/assets/mariadb/share/* app/src/main/assets/mariadb/share/
-            echo "Bundled offline MariaDB binaries from release mariadb-binaries-latest."
-          else
-            echo "No mariadb-binaries-latest release found yet; building APK without bundled MariaDB."
-          fi
       - name: Create debug key
         run: |
           [ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"

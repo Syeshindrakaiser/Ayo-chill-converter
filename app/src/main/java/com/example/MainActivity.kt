@@ -180,13 +180,6 @@ fun YoHydrogenApp(
     }
 
     val locationLabel = remember(options) { viewModel.currentLocationLabel() }
-    var hideBottomBar by remember { mutableStateOf(false) }
-
-    LaunchedEffect(currentDestination?.route) {
-        if (currentDestination?.route != Routes.TERMINAL) {
-            hideBottomBar = false
-        }
-    }
 
     fun navigateTo(route: String) {
         navController.navigate(route) {
@@ -256,7 +249,7 @@ fun YoHydrogenApp(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!useRail && !hideBottomBar) {
+                if (!useRail) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         tonalElevation = 2.dp
@@ -416,8 +409,7 @@ fun YoHydrogenApp(
 
                     composable(Routes.TERMINAL) {
                         com.example.ui.screens.ToolsScreen(
-                            customTreeUri = options.customTreeUri,
-                            onSetFullWorkspace = { full -> hideBottomBar = full }
+                            customTreeUri = options.customTreeUri
                         )
                     }
 
