@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -57,6 +58,7 @@ fun SettingsScreen(
     onSelectPdfScale: (PdfRenderScale) -> Unit,
     onSelectPageSize: (PdfPageSize) -> Unit,
     onChangeImageQuality: (Int) -> Unit,
+    onShareApk: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -212,6 +214,51 @@ fun SettingsScreen(
                         EngineStatusRow("OOXML Engine (DOCX / XLSX)", "Active · Pure Kotlin ZIP/XML", true)
                         EngineStatusRow("CSV / Text Decoder", "Active · UTF-16 / UTF-8 / CP1252", true)
                         EngineStatusRow("History Storage", "Active · Local Room SQLite", true)
+                    }
+                }
+            }
+
+            // Share App offline as direct .apk
+            item {
+                SectionLabel(stringResource(R.string.settings_section_share_app))
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_share_apk_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_share_apk_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        AyoTextButton(
+                            onClick = onShareApk,
+                            modifier = Modifier.testTag("settings_share_apk_button")
+                        ) {
+                            Text(stringResource(R.string.settings_share_apk_button))
+                        }
                     }
                 }
             }

@@ -74,6 +74,7 @@ private sealed class View_ {
     class Other(val file: File) : View_()
     class Apk(val info: ApkInfo) : View_()
     class Locked(val file: File) : View_()
+    class Rescue(val file: File, val uri: Uri, val displayName: String, val reason: String) : View_()
     class Archive(val file: File, val names: List<String>) : View_()
     class Words(val text: String) : View_()
     class Pdf(val file: File, val pages: Int) : View_()
@@ -179,36 +180,95 @@ private data class OpenedDoc(
     val view: View_
 )
 
-private fun openLocalFile(c: Context, f: File, displayName: String, declaredExt: String = ""): OpenedDoc {
+private fun openLocalFile(
+    c: Context,
+    f: File,
+    sourceUri: Uri,
+    displayName: String,
+    declaredExt: String = "",
+    allowAutoRescue: Boolean = true
+): OpenedDoc {
     val declared = declaredExt.ifBlank {
         displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
     }
     var resolvedExt = declared.ifEmpty { "file" }
-    fun zip(read: (ZipFile) -> String) = View_.Words(ZipFile(f).use(read))
+    fun broken(reason: String, fallback: (() -> View_)? = null): View_ =
+        if (allowAutoRescue) View_.Rescue(f, sourceUri, displayName, reason)
+        else fallback?.invoke() ?: View_.Other(f)
+
+    fun zip(read: (ZipFile) -> String): View_ = try {
+        View_.Words(ZipFile(f).use(read))
+    } catch (_: Throwable) {
+        broken("Damaged document archive")
+    }
+
+    fun isValidOleOrTabularXls(): Boolean {
+        val h = head(f, 16)
+        if (h.size < 4) return false
+        val isOle = h[0] == 0xD0.toByte() && h[1] == 0xCF.toByte() && h[2] == 0x11.toByte() && h[3] == 0xE0.toByte()
+        val isZip = h[0] == 0x50.toByte() && h[1] == 0x4B.toByte()
+        return isOle || isZip || isText(f)
+    }
+
     fun view(ext: String): View_ = when (ext) {
-        "pdf" -> try { pdf(f) } catch (e: SecurityException) { View_.Locked(f) }
+        "pdf" -> try {
+            pdf(f)
+        } catch (_: SecurityException) {
+            View_.Locked(f)
+        } catch (_: Throwable) {
+            broken("Damaged PDF file")
+        }
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "ico", "avif", "dng", "cr2", "nef", "arw" -> {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.path, o)
             o.inSampleSize = 1
-            while (maxOf(o.outWidth, o.outHeight) / o.inSampleSize > 3000) o.inSampleSize *= 2
+            if (o.outWidth > 0 && o.outHeight > 0) {
+                while (maxOf(o.outWidth, o.outHeight) / o.inSampleSize > 3000) o.inSampleSize *= 2
+            }
             o.inJustDecodeBounds = false
-            BitmapFactory.decodeFile(f.path, o)?.let { View_.Picture(it) } ?: View_.Other(f)
+            val bmp = runCatching { BitmapFactory.decodeFile(f.path, o) }.getOrNull()
+            bmp?.let { View_.Picture(it) } ?: broken("Corrupted or truncated image")
         }
-        "docx", "docm", "xlsx", "xlsm", "pptx" -> View_.Web(office(c, f, ext))
-        "xls" -> View_.Web(xls(c, f))
-        "doc", "ppt" -> View_.Other(f)
+        "docx", "docm", "xlsx", "xlsm", "pptx" -> try {
+            ZipFile(f).use { z -> require(z.entries().hasMoreElements()) { "Empty archive" } }
+            View_.Web(office(c, f, ext))
+        } catch (_: Throwable) {
+            broken("Damaged Office document")
+        }
+        "xls" -> try {
+            require(isValidOleOrTabularXls()) { "Invalid XLS header" }
+            View_.Web(xls(c, f))
+        } catch (_: Throwable) {
+            broken("Damaged Excel spreadsheet")
+        }
+        "doc", "ppt" -> {
+            val h = head(f, 8)
+            val isOle = h.size >= 4 && h[0] == 0xD0.toByte() && h[1] == 0xCF.toByte() && h[2] == 0x11.toByte() && h[3] == 0xE0.toByte()
+            if (!isOle && allowAutoRescue) broken("Damaged legacy Office document") else View_.Other(f)
+        }
         "rtf" -> View_.Words(stripRtf(readPad(f)))
-        "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lzma", "tlz", "lz4", "z", "taz", "deb" -> {
+        "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lzma", "tlz", "lz4", "z", "taz", "deb" -> try {
             val packed = repack(c, f, if (displayName.endsWith(".$ext", true)) displayName else "$displayName.$ext")
             View_.Archive(packed, ZipFile(packed).use { z -> z.entries().toList().map { it.name } })
+        } catch (_: Throwable) {
+            broken("Corrupted archive")
         }
         "odt", "ods", "odp" -> zip { strip(it.text("content.xml")) }
-        "apk" -> View_.Apk(readApk(c, f, displayName))
-        "zip", "jar", "epub", "aab", "xapk", "apks", "apkm", "ipa", "war", "ear", "cbz", "3mf", "usdz", "pages" -> View_.Archive(f, ZipFile(f).use { z ->
-            z.entries().toList().filterNot { it.isDirectory }.map { it.name }
-        })
-        "db", "sqlite", "sqlite3" -> View_.Words(database(f))
+        "apk" -> {
+            val info = readApk(c, f, displayName)
+            if (!info.valid && allowAutoRescue) broken("Damaged APK package") else View_.Apk(info)
+        }
+        "zip", "jar", "epub", "aab", "xapk", "apks", "apkm", "ipa", "war", "ear", "cbz", "3mf", "usdz", "pages" -> try {
+            val names = ZipFile(f).use { z -> z.entries().toList().filterNot { it.isDirectory }.map { it.name } }
+            View_.Archive(f, names)
+        } catch (_: Throwable) {
+            broken("Corrupted ZIP archive")
+        }
+        "db", "sqlite", "sqlite3" -> try {
+            View_.Words(database(f))
+        } catch (_: Throwable) {
+            broken("Damaged SQLite database")
+        }
         "html", "htm", "svg" -> View_.Html(f.readText())
         "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus", "oga", "mid", "midi", "amr", "mka", "m4v", "mov", "3g2", "mpg", "mpeg", "avi", "flv", "wmv" -> View_.Media(f)
         "csv", "tsv" -> View_.Web(csvPage(c.cacheDir, raw(f), ext))
@@ -218,6 +278,8 @@ private fun openLocalFile(c: Context, f: File, displayName: String, declaredExt:
             if (detected != null) {
                 resolvedExt = detected
                 view(detected)
+            } else if (f.length() == 0L) {
+                broken("Empty or broken file")
             } else if (isText(f)) {
                 View_.Words(readPad(f))
             } else {
@@ -225,19 +287,25 @@ private fun openLocalFile(c: Context, f: File, displayName: String, declaredExt:
             }
         }
     }
-    val viewResult = view(declared)
+    val viewResult = try {
+        view(declared)
+    } catch (e: Throwable) {
+        broken(e.message ?: "Unreadable file")
+    }
     return OpenedDoc(displayName, resolvedExt, f, viewResult)
 }
 
-private fun open(c: Context, uri: Uri): OpenedDoc {
-    val name = c.contentResolver.query(uri, null, null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
-    } ?: uri.lastPathSegment ?: "file"
+private fun open(c: Context, uri: Uri, allowAutoRescue: Boolean = true): OpenedDoc {
+    val name = runCatching {
+        c.contentResolver.query(uri, null, null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment ?: "file"
     val declared = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
     val f = File(c.cacheDir, if (declared.isNotEmpty()) "viewer.$declared" else "viewer.bin")
     val input = c.contentResolver.openInputStream(uri) ?: error("Could not read this file.")
     input.use { i -> f.outputStream().use { i.copyTo(it) } }
-    return openLocalFile(c, f, name, declared)
+    return openLocalFile(c, f, uri, name, declared, allowAutoRescue)
 }
 
 private fun extractAll(c: Context, a: View_.Archive, done: (Float) -> Unit): String {
@@ -398,6 +466,7 @@ private fun ZoomImage(bitmap: Bitmap, name: String, modifier: Modifier) {
 
 @Composable
 fun ViewerScreen(
+    customTreeUri: String? = null,
     isRefreshing: Boolean = false,
     refreshTick: Long = 0L,
     onRefresh: () -> Unit = {},
@@ -434,9 +503,14 @@ fun ViewerScreen(
         scope.launch {
             val opened = withContext(Dispatchers.IO) {
                 try {
-                    openLocalFile(c, localFile, item.displayName, item.extension)
+                    openLocalFile(c, localFile, fileUri, item.displayName, item.extension, allowAutoRescue = true)
                 } catch (e: Throwable) {
-                    OpenedDoc(item.displayName, item.extension, localFile, View_.Words("Cannot open: ${e.message}"))
+                    OpenedDoc(
+                        item.displayName,
+                        item.extension,
+                        localFile,
+                        View_.Rescue(localFile, fileUri, item.displayName, e.message ?: "Unreadable file")
+                    )
                 }
             }
             library.touchOpened(item.id)
@@ -445,14 +519,14 @@ fun ViewerScreen(
                 title = "Viewer"
             } else {
                 title = opened.name
-                badge = opened.resolvedExt.ifBlank { item.extension }
+                badge = if (opened.view is View_.Rescue) "RESCUE" else opened.resolvedExt.ifBlank { item.extension }
                 shown = opened.view
             }
         }
     }
 
-    fun show(uri: Uri) {
-        if (com.example.playMedia(c, uri)) return
+    fun show(uri: Uri, allowAutoRescue: Boolean = true) {
+        if (com.example.playMedia(c, uri, allowAutoRescue = allowAutoRescue)) return
         // An APK floats over the current screen, so a ZIP stays open behind it
         if (uri.path?.endsWith(".apk", true) != true) {
             shown = null
@@ -461,25 +535,39 @@ fun ViewerScreen(
         scope.launch {
             val opened = withContext(Dispatchers.IO) {
                 try {
-                    open(c, uri)
+                    open(c, uri, allowAutoRescue)
                 } catch (e: Throwable) {
-                    OpenedDoc("Viewer", "FILE", File(c.cacheDir, "viewer.bin"), View_.Words("Cannot open: ${e.message}"))
+                    val fallback = File(c.cacheDir, "viewer.bin")
+                    val view = if (allowAutoRescue) {
+                        View_.Rescue(fallback, uri, uri.lastPathSegment ?: "Broken file", e.message ?: "Unreadable file")
+                    } else {
+                        View_.Words("Cannot open: ${e.message}")
+                    }
+                    OpenedDoc(uri.lastPathSegment ?: "Viewer", "FILE", fallback, view)
                 }
             }
-            if (opened.view is View_.Apk) {
-                apk = opened.view.info
-                if (title == "Opening…") title = "Viewer"
-            } else {
-                val outcome = library.importOpenedFile(
-                    sourceUri = uri,
-                    sourceFile = opened.rawFile,
-                    displayName = opened.name,
-                    resolvedExt = opened.resolvedExt,
-                    autoSave = true
-                )
-                title = outcome.item?.displayName ?: opened.name
-                badge = opened.resolvedExt.ifBlank { opened.name.substringAfterLast('.', "file") }
-                shown = opened.view
+            when (opened.view) {
+                is View_.Apk -> {
+                    apk = opened.view.info
+                    if (title == "Opening…") title = "Viewer"
+                }
+                is View_.Rescue -> {
+                    title = opened.name
+                    badge = "RESCUE"
+                    shown = opened.view
+                }
+                else -> {
+                    val outcome = library.importOpenedFile(
+                        sourceUri = uri,
+                        sourceFile = opened.rawFile,
+                        displayName = opened.name,
+                        resolvedExt = opened.resolvedExt,
+                        autoSave = true
+                    )
+                    title = outcome.item?.displayName ?: opened.name
+                    badge = opened.resolvedExt.ifBlank { opened.name.substringAfterLast('.', "file") }
+                    shown = opened.view
+                }
             }
         }
     }
@@ -624,6 +712,25 @@ fun ViewerScreen(
                             .background(androidx.compose.ui.graphics.Color.White)
                         when (val v = shown) {
                             null, is View_.Apk -> Unit
+                            is View_.Rescue -> AutoRescueView(
+                                uri = v.uri,
+                                fileName = v.displayName,
+                                reason = v.reason,
+                                customTreeUri = customTreeUri,
+                                onOpenOutput = { out ->
+                                    if (out.mimeType.startsWith("audio/") || out.mimeType.startsWith("video/")) {
+                                        if (!com.example.playMedia(c, out.uri, allowAutoRescue = false)) {
+                                            show(out.uri, allowAutoRescue = false)
+                                        }
+                                    } else {
+                                        show(out.uri, allowAutoRescue = false)
+                                    }
+                                },
+                                onShareOutput = { out ->
+                                    onShareUri(out.uri, out.mimeType, out.fileName)
+                                },
+                                modifier = box
+                            )
                             is View_.Archive -> ArchiveList(v, box) { show(it) }
                             is View_.Locked -> Column(box.padding(32.dp), Arrangement.Center) {
                                 var pass by remember(v) { mutableStateOf("") }

@@ -251,13 +251,16 @@ class ConversionEngineTest {
     }
 
     @Test
-    fun `supported format matrix excludes desktop only formats`() {
+    fun `supported format matrix includes xls and pdf ocr outputs`() {
         assertEquals(listOf(OutputFormat.PDF, OutputFormat.TXT), ConversionMatrix.supportedOutputsFor("pptx"))
-        assertTrue(ConversionMatrix.supportedOutputsFor("xls").isEmpty())
+        assertEquals(listOf(OutputFormat.XLSX), ConversionMatrix.supportedOutputsFor("xls"))
         assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.DOCX))
+        assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.DOCX_EXACT))
         assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.TXT))
+        assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.OCR_TXT))
         assertTrue(ConversionMatrix.supportedOutputsFor("pdf").contains(OutputFormat.PNG))
         assertTrue(ConversionMatrix.supportedOutputsFor("docx").contains(OutputFormat.TXT))
+        assertTrue(ConversionMatrix.supportedOutputsFor("docx").contains(OutputFormat.PDF))
         assertTrue(ConversionMatrix.supportedOutputsFor("txt").contains(OutputFormat.PDF))
         assertTrue(ConversionMatrix.supportedOutputsFor("png").contains(OutputFormat.PDF))
     }

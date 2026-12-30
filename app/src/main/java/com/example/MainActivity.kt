@@ -59,8 +59,6 @@ import com.example.ui.MainViewModel
 import com.example.ui.components.AutoRefreshOnResume
 import com.example.ui.components.HydrogenBrandMark
 import com.example.ui.screens.ConvertScreen
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.Visibility
 import com.example.ui.screens.HistoryScreen
@@ -70,7 +68,6 @@ import com.example.ui.theme.YoHydrogenTheme
 
 object Routes {
     const val VIEWER = "viewer"
-    const val TERMINAL = "terminal"
     const val HOME = "home"
     const val CONVERT = "convert"
     const val HISTORY = "history"
@@ -89,7 +86,6 @@ private val navDestinations = listOf(
     NavDestinationItem(Routes.CONVERT, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     NavDestinationItem(Routes.HISTORY, R.string.nav_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
     NavDestinationItem(Routes.VIEWER, R.string.nav_viewer, Icons.Filled.Visibility, Icons.Outlined.Visibility, "nav_viewer"),
-    NavDestinationItem(Routes.TERMINAL, R.string.nav_terminal, Icons.Filled.Terminal, Icons.Outlined.Terminal, "nav_terminal"),
     NavDestinationItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 )
 
@@ -226,6 +222,7 @@ fun YoHydrogenApp(
             "application/pdf",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
             "text/plain",
             "text/csv",
@@ -315,7 +312,7 @@ fun YoHydrogenApp(
                     startDestination = Routes.CONVERT,
                     modifier = Modifier
                         .widthIn(
-                            max = if (currentDestination?.route == Routes.VIEWER || currentDestination?.route == Routes.TERMINAL) {
+                            max = if (currentDestination?.route == Routes.VIEWER) {
                                 Dp.Unspecified
                             } else 720.dp
                         )
@@ -419,6 +416,7 @@ fun YoHydrogenApp(
 
                     composable(Routes.VIEWER) {
                         com.example.ui.screens.ViewerScreen(
+                            customTreeUri = options.customTreeUri,
                             isRefreshing = isRefreshing,
                             refreshTick = refreshTick,
                             onRefresh = { viewModel.refreshAppData() },
@@ -432,12 +430,6 @@ fun YoHydrogenApp(
                         )
                     }
 
-                    composable(Routes.TERMINAL) {
-                        com.example.ui.screens.ToolsScreen(
-                            customTreeUri = options.customTreeUri
-                        )
-                    }
-
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
                             options = options,
@@ -446,7 +438,8 @@ fun YoHydrogenApp(
                             onResetFolder = { viewModel.setCustomFolderUri(null) },
                             onSelectPdfScale = viewModel::setPdfRenderScale,
                             onSelectPageSize = viewModel::setPdfPageSize,
-                            onChangeImageQuality = viewModel::setImageQuality
+                            onChangeImageQuality = viewModel::setImageQuality,
+                            onShareApk = viewModel::shareAppApk
                         )
                     }
                 }

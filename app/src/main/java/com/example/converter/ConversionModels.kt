@@ -7,6 +7,7 @@ enum class FileCategory(val label: String) {
     PDF("PDF"),
     DOCX("DOCX"),
     XLSX("XLSX"),
+    XLS("XLS"),
     PPTX("PPTX"),
     TXT("TXT"),
     CSV("CSV"),
@@ -23,7 +24,8 @@ enum class OutputFormat(val ext: String, val label: String, val mimeType: String
     DOCX("docx", "DOCX", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     XLSX("xlsx", "XLSX", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     CSV("csv", "CSV", "text/csv"),
-    DOCX_EXACT("docx", "DOCX exact", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    DOCX_EXACT("docx", "DOCX exact", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    OCR_TXT("txt", "TXT (OCR)", "text/plain")
 }
 
 enum class PdfPageSize(val label: String, val widthPt: Int, val heightPt: Int) {
@@ -95,6 +97,7 @@ object ConversionMatrix {
         "pdf" -> FileCategory.PDF
         "docx" -> FileCategory.DOCX
         "xlsx" -> FileCategory.XLSX
+        "xls" -> FileCategory.XLS
         "pptx" -> FileCategory.PPTX
         "txt" -> FileCategory.TXT
         "csv" -> FileCategory.CSV
@@ -104,10 +107,18 @@ object ConversionMatrix {
 
     fun supportedOutputsFor(ext: String): List<OutputFormat> =
         when (ext.lowercase(Locale.ROOT)) {
-            "pdf" -> listOf(OutputFormat.DOCX, OutputFormat.DOCX_EXACT, OutputFormat.TXT, OutputFormat.PNG, OutputFormat.JPG)
+            "pdf" -> listOf(
+                OutputFormat.DOCX,
+                OutputFormat.DOCX_EXACT,
+                OutputFormat.TXT,
+                OutputFormat.OCR_TXT,
+                OutputFormat.PNG,
+                OutputFormat.JPG
+            )
             "pptx" -> listOf(OutputFormat.PDF, OutputFormat.TXT)
             "docx" -> listOf(OutputFormat.TXT, OutputFormat.PDF)
             "xlsx" -> listOf(OutputFormat.CSV, OutputFormat.PDF, OutputFormat.TXT)
+            "xls" -> listOf(OutputFormat.XLSX)
             "txt" -> listOf(OutputFormat.PDF, OutputFormat.DOCX)
             "csv" -> listOf(OutputFormat.XLSX, OutputFormat.PDF, OutputFormat.TXT)
             "jpg", "jpeg" -> listOf(OutputFormat.PDF, OutputFormat.PNG, OutputFormat.WEBP)
@@ -127,11 +138,7 @@ object ConversionMatrix {
             }
     }
 
-    val desktopOnlyNotes: List<Pair<String, String>> = listOf(
-        "Scanned PDF to text" to "Needs OCR, which is not included.",
-        "PPTX to PDF" to "Needs LibreOffice to keep slide layouts, images, and charts intact.",
-        "Legacy .xls" to "Needs LibreOffice; re-save as .xlsx to convert on Android."
-    )
+    val desktopOnlyNotes: List<Pair<String, String>> = emptyList()
 }
 
 object FileFormatUtils {
@@ -187,6 +194,7 @@ object FileFormatUtils {
         "application/pdf" -> "pdf"
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+        "application/vnd.ms-excel" -> "xls"
         "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
         "text/plain" -> "txt"
         "text/csv", "text/comma-separated-values", "application/csv" -> "csv"

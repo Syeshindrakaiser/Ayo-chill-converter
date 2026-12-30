@@ -6,6 +6,9 @@
     <cache-path
         name="converted_cache"
         path="converted/" />
+    <cache-path
+        name="apk_share"
+        path="apk_share/" />
     <files-path
         name="viewer_library"
         path="viewer_library/files/" />

@@ -399,7 +399,7 @@ fun ConvertScreen(
                                         ),
                                         modifier = Modifier
                                             .height(48.dp)
-                                            .testTag("format_chip_${target.ext}")
+                                            .testTag("format_chip_${target.name.lowercase()}")
                                     )
                                 }
                             }

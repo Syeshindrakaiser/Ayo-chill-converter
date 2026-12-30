@@ -1,44 +1,44 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Healing
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.playMedia
 import com.example.rescue.RescueManager
 import com.example.rescue.SalvagedOutput
-import com.example.ui.components.AyoButton
 import com.example.ui.components.AyoShape
 import com.example.ui.theme.StatusWarning
 import kotlinx.coroutines.Dispatchers
@@ -46,98 +46,110 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Built-in offline "File Rescue" tool.
- * Pick any broken file; the engine repairs/salvages what it can without network access,
- * lists every produced artifact, and opens audio/video through the built-in player.
+ * Automatically activated whenever a user tries to open a broken/corrupted file.
+ * Runs [RescueManager] immediately offline and presents repaired outputs for Open/Share.
  */
 @Composable
-fun RescueScreen(customTreeUri: String?) {
+fun AutoRescueView(
+    uri: Uri,
+    fileName: String,
+    reason: String,
+    customTreeUri: String?,
+    onOpenOutput: (SalvagedOutput) -> Unit,
+    onShareOutput: (SalvagedOutput) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
 
-    var log by remember { mutableStateOf("Ready — choose a broken file to inspect and salvage offline.") }
-    var busy by remember { mutableStateOf(false) }
-    var fraction by remember { mutableDoubleStateOf(0.0) }
-    var outputs by remember { mutableStateOf<List<SalvagedOutput>>(emptyList()) }
-    var note by remember { mutableStateOf("") }
+    var log by remember(uri) { mutableStateOf("Broken file detected — starting offline File Rescue…") }
+    var busy by remember(uri) { mutableStateOf(true) }
+    var fraction by remember(uri) { mutableDoubleStateOf(0.05) }
+    var outputs by remember(uri) { mutableStateOf<List<SalvagedOutput>>(emptyList()) }
+    var note by remember(uri) { mutableStateOf("") }
 
-    fun open(out: SalvagedOutput) {
-        if (out.mimeType.startsWith("audio/") || out.mimeType.startsWith("video/")) {
-            if (playMedia(context, out.uri)) return
-        }
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(out.uri, out.mimeType.ifBlank { "*/*" })
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }
-    }
-
-    fun share(out: SalvagedOutput) {
-        val send = Intent(Intent.ACTION_SEND)
-            .setType(out.mimeType.ifBlank { "*/*" })
-            .putExtra(Intent.EXTRA_STREAM, out.uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(Intent.createChooser(send, "Share ${out.fileName}")) }
-    }
-
-    val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri == null || busy) return@rememberLauncherForActivityResult
+    LaunchedEffect(uri) {
         busy = true
         outputs = emptyList()
-        fraction = 0.0
+        fraction = 0.05
         note = ""
-        log = "Scanning file offline…"
-        val logBuffer = StringBuilder("Starting offline repair…\n")
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    RescueManager.run(
-                        context = context,
-                        uri = uri,
-                        customTreeUri = customTreeUri,
-                        onLog = { line ->
-                            val snapshot = synchronized(logBuffer) {
-                                logBuffer.append(line).append('\n')
-                                logBuffer.toString()
-                            }
-                            scope.launch(Dispatchers.Main.immediate) { log = snapshot }
-                        },
-                        onFraction = { value ->
-                            scope.launch(Dispatchers.Main.immediate) { fraction = value }
+        val logBuffer = StringBuilder("Broken file: $fileName\nReason: $reason\nStarting offline repair…\n")
+        log = logBuffer.toString()
+
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                RescueManager.run(
+                    context = context,
+                    uri = uri,
+                    customTreeUri = customTreeUri,
+                    onLog = { line ->
+                        val snapshot = synchronized(logBuffer) {
+                            logBuffer.append(line).append('\n')
+                            logBuffer.toString()
                         }
-                    )
-                }
+                        launch(Dispatchers.Main.immediate) { log = snapshot }
+                    },
+                    onFraction = { value ->
+                        launch(Dispatchers.Main.immediate) { fraction = value }
+                    }
+                )
             }
-            val report = result.getOrElse {
-                note = "Rescue failed: ${it.message ?: "Unable to read this file."}"
-                busy = false
-                return@launch
-            }
+        }
+
+        result.onSuccess { report ->
             outputs = report.outputs
             note = report.note.ifBlank {
-                if (report.outputs.isEmpty()) "Nothing playable could be recovered from this file." else ""
+                if (report.outputs.isEmpty()) "Nothing playable or readable could be recovered from this file."
+                else ""
             }
-            busy = false
+        }.onFailure { err ->
+            note = "Rescue failed: ${err.message ?: "Unable to read this damaged file."}"
         }
+        busy = false
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(20.dp)
+            .testTag("auto_rescue_view"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("File Rescue", style = MaterialTheme.typography.headlineMedium)
-        Text(
-            "Offline repair for broken images, audio, video, ZIP/RAR/7z archives, PDFs, and documents. " +
-                "Salvaged pieces are rebuilt into openable files; the original is never changed.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Healing,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .size(24.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (busy) "File Rescue activated" else "File Rescue complete",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "This file could not open normally ($reason). Salvaging recoverable parts offline without modifying the original.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
         if (busy) {
             LinearProgressIndicator(
-                progress = { fraction.toFloat().coerceIn(0.02f, 1f) },
+                progress = { fraction.toFloat().coerceIn(0.05f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(6.dp))
@@ -161,32 +173,16 @@ fun RescueScreen(customTreeUri: String?) {
                 )
                 SelectionContainer {
                     Text(
-                        text = log.ifBlank { "Choose a broken file below to inspect and salvage it offline." },
+                        text = log,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(148.dp)
+                            .heightIn(min = 96.dp, max = 180.dp)
                             .verticalScroll(rememberScrollState())
                     )
                 }
             }
-        }
-
-        AyoButton(
-            onClick = {
-                picker.launch(
-                    arrayOf("image/*", "audio/*", "video/*", "application/*", "text/*")
-                )
-            },
-            enabled = !busy,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-                .testTag("rescue_pick_button")
-        ) {
-            Text(if (busy) "Rescuing…" else "Choose a broken file")
         }
 
         if (note.isNotBlank()) {
@@ -220,11 +216,11 @@ fun RescueScreen(customTreeUri: String?) {
                         )
                     }
                     OutlinedButton(
-                        onClick = { open(out) },
+                        onClick = { onOpenOutput(out) },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) { Text("Open") }
                     OutlinedButton(
-                        onClick = { share(out) },
+                        onClick = { onShareOutput(out) },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) { Text("Share") }
                 }

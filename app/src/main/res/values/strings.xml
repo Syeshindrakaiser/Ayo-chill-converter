@@ -29,7 +29,7 @@
     <string name="convert_title">Convert files</string>
     <string name="convert_subtitle">Select one or more files. Your originals are never altered or overwritten.</string>
     <string name="convert_drop_title">Choose files from device</string>
-    <string name="convert_drop_subtitle">PDF · DOCX · XLSX · PPTX · TXT · CSV · JPG · PNG · WEBP</string>
+    <string name="convert_drop_subtitle">PDF · DOCX · XLSX · XLS · PPTX · TXT · CSV · JPG · PNG · WEBP</string>
     <string name="convert_browse_files">Browse files</string>
     <string name="convert_add_more">Add more</string>
     <string name="convert_clear_queue">Clear queue</string>
@@ -76,6 +76,9 @@
     <string name="settings_section_privacy">PRIVACY &amp; SAFETY</string>
     <string name="settings_privacy_body">This app does not declare internet permission. Files are decoded, transformed, and written entirely in memory and local storage on your device. Existing files are never overwritten.</string>
     <string name="settings_section_about">SUPPORTED MATRIX</string>
-    <string name="nav_terminal">Tools</string>
+    <string name="settings_section_share_app">SHARE APP</string>
+    <string name="settings_share_apk_title">Send Ayo Converter (.apk)</string>
+    <string name="settings_share_apk_subtitle">Share the installer directly via Quick Share, Bluetooth, or Messenger without a ZIP file.</string>
+    <string name="settings_share_apk_button">Share APK</string>
     <string name="nav_viewer">Viewer</string>
 </resources>

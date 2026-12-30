@@ -1,11 +1,8 @@
 package com.example
 
 import android.app.Activity
-import android.content.ContentValues
-import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
@@ -16,12 +13,7 @@ import java.io.File
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.media.MediaScannerConnection
-import android.media.RingtoneManager
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
@@ -72,11 +64,14 @@ private fun track(c: Context, uri: Uri): Track {
     return Track(uri, name, mime)
 }
 
+private const val EXTRA_ALLOW_AUTO_RESCUE = "allow_auto_rescue"
+
 /** Opens audio and video in the player. Returns false for any other file. */
-fun playMedia(c: Context, uri: Uri): Boolean {
+fun playMedia(c: Context, uri: Uri, allowAutoRescue: Boolean = true): Boolean {
     val mime = track(c, uri).mime
     if (!mime.startsWith("audio/") && !mime.startsWith("video/")) return false
     c.startActivity(Intent(c, PlayerActivity::class.java).setData(uri)
+        .putExtra(EXTRA_ALLOW_AUTO_RESCUE, allowAutoRescue)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
     return true
 }
@@ -86,7 +81,17 @@ class PlayerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val uri = intent.data ?: return finish()
         val first = track(this, uri)
-        setContent { MaterialTheme { PlayerScreen(listOf(first)) { finish() } } }
+        val allowAutoRescue = intent.getBooleanExtra(EXTRA_ALLOW_AUTO_RESCUE, true)
+        val customTreeUri = com.example.data.SettingsStore(this).options.value.customTreeUri
+        setContent {
+            MaterialTheme {
+                PlayerScreen(
+                    tracks = listOf(first),
+                    allowAutoRescue = allowAutoRescue,
+                    customTreeUri = customTreeUri
+                ) { finish() }
+            }
+        }
     }
 }
 
@@ -95,7 +100,12 @@ private fun time(ms: Long) = "%02d:%02d".format(ms / 60000, ms / 1000 % 60)
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
+private fun PlayerScreen(
+    tracks: List<Track>,
+    allowAutoRescue: Boolean,
+    customTreeUri: String?,
+    close: () -> Unit
+) {
     val context = LocalContext.current
     val items = remember { tracks.toMutableStateList() }
     val player = remember {
@@ -173,7 +183,57 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
             Image(bitmap, null, if (wide) Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).fillMaxHeight(0.38f).fillMaxWidth(0.5f)
                 else Modifier.align(Alignment.Center).padding(24.dp).fillMaxWidth().aspectRatio(1f))
         }
-        if (failed) {
+        if (failed && allowAutoRescue) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = close) {
+                            Icon(Icons.Filled.ArrowBackIosNew, contentDescription = "Back")
+                        }
+                        Text(
+                            text = current.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    com.example.ui.screens.AutoRescueView(
+                        uri = current.uri,
+                        fileName = current.name,
+                        reason = "Media playback failed or container damaged",
+                        customTreeUri = customTreeUri,
+                        onOpenOutput = { out ->
+                            if (!playMedia(context, out.uri, allowAutoRescue = false)) {
+                                val intent = Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(out.uri, out.mimeType.ifBlank { "*/*" })
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(intent) }
+                            }
+                        },
+                        onShareOutput = { out ->
+                            val send = Intent(Intent.ACTION_SEND)
+                                .setType(out.mimeType.ifBlank { "*/*" })
+                                .putExtra(Intent.EXTRA_STREAM, out.uri)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(Intent.createChooser(send, "Share ${out.fileName}")) }
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
+            }
+        } else if (failed) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("This file can't be played here", color = Color.White)
             }
@@ -193,9 +253,6 @@ private fun PlayerScreen(tracks: List<Track>, close: () -> Unit) {
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text("Delete permanently") }, { menu = false; confirmDelete = true })
                             DropdownMenuItem({ Text("File info") }, { menu = false; info = true })
-                            if (!video) {
-                                DropdownMenuItem({ Text("Set as ringtone") }, { menu = false; setRingtone(context, current) })
-                            }
                             DropdownMenuItem({ Text("Playback speed • ${speed}x") }, {
                                 speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
                                 player.setPlaybackSpeed(speed)
@@ -304,27 +361,3 @@ private fun deleteTrack(c: Context, t: Track): Boolean = runCatching {
     if (t.uri.scheme == "file") t.uri.path?.let { File(it).delete() } ?: false
     else DocumentsContract.deleteDocument(c.contentResolver, t.uri)
 }.getOrDefault(false)
-
-private fun setRingtone(context: Context, t: Track) {
-    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-    if (Build.VERSION.SDK_INT < 29) return toast("Setting a ringtone needs Android 10 or newer")
-    if (!Settings.System.canWrite(context)) {
-        context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")))
-        return toast("Allow this, then tap Set as ringtone again")
-    }
-    val set = runCatching {
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, t.name)
-            put(MediaStore.MediaColumns.MIME_TYPE, t.mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Ringtones/")
-        }
-        val copy = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return@runCatching false
-        val out = context.contentResolver.openOutputStream(copy) ?: return@runCatching false
-        val input = context.contentResolver.openInputStream(t.uri) ?: return@runCatching false
-        out.use { o -> input.use { it.copyTo(o) } }
-        RingtoneManager.setActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE, copy)
-        true
-    }.getOrDefault(false)
-    toast(if (set) "Ringtone set" else "Android can't use this file as a ringtone")
-}

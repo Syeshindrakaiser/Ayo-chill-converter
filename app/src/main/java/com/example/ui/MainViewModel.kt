@@ -510,6 +510,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun shareAppApk() {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val info = app.applicationInfo
+                    if (!info.splitPublicSourceDirs.isNullOrEmpty()) {
+                        error("Installed as split APKs; share the universal Ayo-Converter.apk release instead.")
+                    }
+                    val srcPath = info.publicSourceDir ?: info.sourceDir
+                        ?: error("APK path unavailable.")
+                    val src = java.io.File(srcPath)
+                    if (!src.exists()) error("APK file not found.")
+                    val dir = java.io.File(app.cacheDir, "apk_share").apply { mkdirs() }
+                    val out = java.io.File(dir, "Ayo-Converter.apk")
+                    src.copyTo(out, overwrite = true)
+                    androidx.core.content.FileProvider.getUriForFile(
+                        app,
+                        "${app.packageName}.fileprovider",
+                        out
+                    )
+                }
+            }
+            result.onSuccess { uri ->
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/vnd.android.package-archive"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TITLE, "Ayo-Converter.apk")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Share Ayo Converter (.apk)").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { app.startActivity(chooser) }.onFailure {
+                    _toastMessage.value = "Unable to share APK on this device."
+                }
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "Unable to prepare APK for sharing."
+            }
+        }
+    }
+
     fun consumeToast() {
         _toastMessage.value = null
     }

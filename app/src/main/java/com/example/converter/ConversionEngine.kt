@@ -1,15 +1,28 @@
 package com.example.converter
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Orchestrates all offline document and image conversions on Dispatchers.IO.
@@ -167,7 +180,7 @@ class ConversionEngine(private val context: Context) {
                     }
                 } ?: throw IOException("Unable to read PDF file.")
                 if (text.isBlank()) {
-                    throw IOException("No text found. This looks like a scanned PDF, which needs OCR.")
+                    throw IOException("No embedded text found. Try \"TXT (OCR)\" or \"DOCX exact\" instead.")
                 }
                 val ref = storage.writeUniqueFile(
                     stem = file.baseName,
@@ -181,6 +194,57 @@ class ConversionEngine(private val context: Context) {
                         input.use { PDDocument.load(it).use { doc -> PdfToDocx.write(doc, stream) } }
                     }
                     else stream.write(text.toByteArray(Charsets.UTF_8))
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.PDF && target == OutputFormat.OCR_TXT -> {
+                val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                val text = StringBuilder()
+                try {
+                    PdfRendererEngine.renderPdfPages(
+                        resolver = resolver,
+                        uri = file.uri,
+                        outputFormat = OutputFormat.JPG,
+                        scaleFactor = 3f,
+                        jpegQuality = 95
+                    ) { pageIdx, totalPages, bytes ->
+                        onStep("Scanning page $pageIdx of $totalPages (OCR)…", pageIdx.toFloat() / totalPages.coerceAtLeast(1))
+                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@renderPdfPages
+                        try {
+                            val found = Tasks.await(reader.process(InputImage.fromBitmap(bitmap, 0)))
+                            text.append("--- Page $pageIdx ---\n").append(found.text).append("\n\n")
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                } finally {
+                    reader.close()
+                }
+                val ref = storage.writeUniqueFile(
+                    stem = "${file.baseName}_ocr",
+                    ext = OutputFormat.TXT.ext,
+                    mimeType = OutputFormat.TXT.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    stream.write(text.toString().toByteArray(Charsets.UTF_8))
+                }
+                outputs.add(ref)
+            }
+
+            file.category == FileCategory.XLS && target == OutputFormat.XLSX -> {
+                onStep("Converting legacy spreadsheet…", 0.35f)
+                val sourceBytes = resolver.openInputStream(file.uri)?.use { it.readBytes() }
+                    ?: throw IOException("Unable to read XLS file.")
+                val xlsxBytes = convertXlsToXlsxBytes(sourceBytes)
+                onStep("Saving XLSX workbook…", 0.8f)
+                val ref = storage.writeUniqueFile(
+                    stem = file.baseName,
+                    ext = OutputFormat.XLSX.ext,
+                    mimeType = OutputFormat.XLSX.mimeType,
+                    customTreeUri = options.customTreeUri
+                ) { stream ->
+                    stream.write(xlsxBytes)
                 }
                 outputs.add(ref)
             }
@@ -460,6 +524,66 @@ class ConversionEngine(private val context: Context) {
             durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
             locationLabel = location
         )
+    }
+
+    /** Converts a legacy binary .xls workbook to modern .xlsx offline via bundled SheetJS in a headless WebView. */
+    private suspend fun convertXlsToXlsxBytes(sourceBytes: ByteArray): ByteArray {
+        val page = withContext(Dispatchers.IO) {
+            val library = context.assets.open("sheetjs.js").bufferedReader().use { it.readText() }
+            val data = Base64.encodeToString(sourceBytes, Base64.NO_WRAP)
+            File(context.cacheDir, "xls_convert_${System.nanoTime()}.html").apply {
+                writeText(
+                    "<meta charset='utf-8'><script>$library</script><script>" +
+                        "try{window.result=XLSX.write(XLSX.read('$data',{type:'base64',cellNF:true}),{type:'base64',bookType:'xlsx'})}" +
+                        "catch(e){window.result=''}document.title='ready'</script>"
+                )
+            }
+        }
+        return try {
+            withTimeout(30_000L) {
+                withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine { cont ->
+                        val web = WebView(context.applicationContext)
+                        var finished = false
+                        fun cleanup() {
+                            web.stopLoading()
+                            web.destroy()
+                        }
+                        cont.invokeOnCancellation {
+                            if (!finished) {
+                                finished = true
+                                cleanup()
+                            }
+                        }
+                        web.settings.javaScriptEnabled = true
+                        web.settings.blockNetworkLoads = true
+                        web.settings.allowFileAccess = true
+                        web.webChromeClient = object : WebChromeClient() {
+                            override fun onReceivedTitle(view: WebView, title: String) {
+                                if (title != "ready" || finished) return
+                                view.evaluateJavascript("window.result") { json ->
+                                    if (finished) return@evaluateJavascript
+                                    finished = true
+                                    cleanup()
+                                    val cleaned = json?.trim('"')?.replace("\\/", "/").orEmpty()
+                                    if (cleaned.isEmpty() || cleaned == "null") {
+                                        cont.resumeWithException(IOException("Cannot read this XLS file."))
+                                    } else {
+                                        runCatching { Base64.decode(cleaned, Base64.DEFAULT) }
+                                            .onSuccess { cont.resume(it) }
+                                            .onFailure { cont.resumeWithException(IOException("Failed to decode converted XLSX.")) }
+                                    }
+                                }
+                            }
+                        }
+                        web.layout(0, 0, 1000, 1400)
+                        web.loadUrl("file://${page.path}")
+                    }
+                }
+            }
+        } finally {
+            page.delete()
+        }
     }
 
     /** Slide width and height in points, as saved in the presentation. */

@@ -3,6 +3,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,14 +16,57 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Create debug key
+
+      - name: Cache signing keystore
+        if: ${{ secrets.KEYSTORE_BASE64 == '' }}
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: debug-keystore-${{ github.repository_id }}-v1
+
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          [ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
-      - name: Build
-        run: bash gradlew assembleDebug --stacktrace
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "BUILD_TYPE=release" >> "$GITHUB_ENV"
+          else
+            [ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Ayo Converter"
+            echo "BUILD_TYPE=debug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build universal APK (32-bit + 64-bit)
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          if [ "$BUILD_TYPE" = "release" ]; then
+            bash gradlew assembleRelease --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk dist/Ayo-Converter.apk
+          else
+            bash gradlew assembleDebug --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk dist/Ayo-Converter.apk
+          fi
+
+      - name: Publish direct APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/Ayo-Converter.apk --clobber
+          else
+            gh release create latest dist/Ayo-Converter.apk \
+              --title "Ayo Converter (Latest APK)" \
+              --notes "Direct APK download (supports 32-bit armeabi-v7a and 64-bit arm64-v8a Android devices, no ZIP extraction required)."
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: yo-hydrogen-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: dist/Ayo-Converter.apk
+
       - name: Unit tests
         run: bash gradlew testDebugUnitTest --stacktrace

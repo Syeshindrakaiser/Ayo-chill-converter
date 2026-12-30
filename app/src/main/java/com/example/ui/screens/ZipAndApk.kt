@@ -1,12 +1,9 @@
 package com.example.ui.screens
 
 import com.example.ui.components.AyoOutlinedButton
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -62,38 +59,31 @@ internal fun readApk(c: Context, f: File, name: String): ApkInfo {
 
 @Composable
 internal fun ApkCard(apk: ApkInfo, close: () -> Unit) {
-    val c = LocalContext.current.applicationContext
+    val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember(apk) { mutableStateOf(false) }
-    var installed by remember(apk) { mutableStateOf(false) }
-    var note by remember(apk) { mutableStateOf(if (apk.valid) "" else "This APK is damaged or incomplete, so it can't be installed.") }
-    val installer = rememberLauncherForActivityResult(StartActivityForResult()) { r ->
-        busy = false
-        installed = r.resultCode == Activity.RESULT_OK
-        note = when (r.resultCode) {
-            Activity.RESULT_OK -> "Installed"
-            Activity.RESULT_CANCELED -> "Installation cancelled"
-            else -> "Android couldn't install this APK"
-        }
-    }
-    fun install() {
+    var note by remember(apk) { mutableStateOf(if (apk.valid) "" else "This APK is damaged or incomplete.") }
+    fun shareApk() {
         busy = true
         note = ""
         scope.launch {
             try {
+                val safeName = apk.label.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifBlank { "app" }
                 val uri = withContext(Dispatchers.IO) {
-                    val copy = apk.file.copyTo(File(c.cacheDir, "converted/install.apk"), true)
+                    val dir = File(c.cacheDir, "converted").apply { mkdirs() }
+                    val copy = apk.file.copyTo(File(dir, "$safeName.apk"), true)
                     FileProvider.getUriForFile(c, "${c.packageName}.fileprovider", copy)
                 }
-                @Suppress("DEPRECATION")
-                val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                val intent = Intent(Intent.ACTION_SEND)
+                    .setType("application/vnd.android.package-archive")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_TITLE, "$safeName.apk")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                installer.launch(intent)
+                c.startActivity(Intent.createChooser(intent, "Share ${apk.label}"))
             } catch (e: Exception) {
+                note = "Couldn't share this APK: ${e.message}"
+            } finally {
                 busy = false
-                note = "Couldn't open the installer: ${e.message}"
             }
         }
     }
@@ -113,10 +103,10 @@ internal fun ApkCard(apk: ApkInfo, close: () -> Unit) {
                     if (note.isNotEmpty()) Text(note, textAlign = TextAlign.Center)
                     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         AyoOutlinedButton(close, Modifier.weight(1f).height(48.dp), shape = shape) { Text("Done") }
-                        if (apk.valid && !installed) Button({ install() },
+                        if (apk.valid) Button({ shareApk() },
                             Modifier.weight(1f).height(48.dp).clip(shape).background(AyoGradient), enabled = !busy, shape = shape,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White)
-                        ) { Text("Install") }
+                        ) { Text("Share") }
                     }
                 }
             }
