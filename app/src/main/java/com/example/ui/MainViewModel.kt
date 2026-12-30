@@ -21,6 +21,8 @@ import com.example.data.AppDatabase
 import com.example.data.ConversionRecord
 import com.example.data.ConversionRepository
 import com.example.data.SettingsStore
+import com.example.data.ViewerLibraryStore
+import com.example.data.ViewerSavedFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,11 +82,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val engine = ConversionEngine(application)
     private val storage = OutputStorage(application)
     private val settingsStore = SettingsStore(application)
+    private val viewerLibrary = ViewerLibraryStore.getInstance(application)
     private val repository = ConversionRepository(
         AppDatabase.getInstance(application).conversionDao()
     )
 
     val options: StateFlow<ConversionOptions> = settingsStore.options
+    val autoSaveViewerFiles: StateFlow<Boolean> = settingsStore.autoSaveViewerFiles
+    val viewerItems: StateFlow<List<ViewerSavedFile>> = viewerLibrary.items
 
     val allHistory: StateFlow<List<ConversionRecord>> = repository.allRecords
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -400,6 +405,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPdfRenderScale(scale: PdfRenderScale) = settingsStore.setPdfRenderScale(scale)
     fun setPdfPageSize(size: PdfPageSize) = settingsStore.setPdfPageSize(size)
     fun setImageQuality(quality: Int) = settingsStore.setImageQuality(quality)
+    fun setAutoSaveViewerFiles(enabled: Boolean) = settingsStore.setAutoSaveViewerFiles(enabled)
 
     fun setCustomFolderUri(treeUri: Uri?) {
         if (treeUri == null) {
@@ -489,6 +495,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                runCatching { viewerLibrary.checkExternalUpdates() }
                 if (!fromAutoResume) {
                     delay(280)
                 }

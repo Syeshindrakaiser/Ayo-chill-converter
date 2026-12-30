@@ -57,6 +57,17 @@ class SettingsStore(context: Context) {
         _options.value = loadOptions()
     }
 
+    private val _autoSaveViewerFiles = MutableStateFlow(loadAutoSaveViewerFiles())
+    val autoSaveViewerFiles: StateFlow<Boolean> = _autoSaveViewerFiles.asStateFlow()
+
+    private fun loadAutoSaveViewerFiles(): Boolean =
+        prefs.getBoolean(KEY_VIEWER_AUTO_SAVE, true)
+
+    fun setAutoSaveViewerFiles(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VIEWER_AUTO_SAVE, enabled).apply()
+        _autoSaveViewerFiles.value = enabled
+    }
+
     companion object {
         private const val PREFS_NAME = "yo_hydrogen_settings"
         private const val KEY_PDF_SCALE = "pdf_scale"
@@ -64,5 +75,6 @@ class SettingsStore(context: Context) {
         private const val KEY_IMAGE_QUALITY = "image_quality"
         private const val KEY_CUSTOM_TREE_URI = "custom_tree_uri"
         private const val KEY_CUSTOM_FOLDER_LABEL = "custom_folder_label"
+        private const val KEY_VIEWER_AUTO_SAVE = "viewer_auto_save"
     }
 }

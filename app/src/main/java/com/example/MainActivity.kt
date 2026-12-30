@@ -396,7 +396,18 @@ fun YoHydrogenApp(
                     }
 
                     composable(Routes.VIEWER) {
-                        com.example.ui.screens.ViewerScreen()
+                        com.example.ui.screens.ViewerScreen(
+                            isRefreshing = isRefreshing,
+                            refreshTick = refreshTick,
+                            onRefresh = { viewModel.refreshAppData() },
+                            onSendToConvert = { uri ->
+                                viewModel.addUris(listOf(uri))
+                                navigateTo(Routes.CONVERT)
+                            },
+                            onShareUri = { uri, mime, name ->
+                                viewModel.shareFile(uri, mime, name)
+                            }
+                        )
                     }
 
                     composable(Routes.TERMINAL) {

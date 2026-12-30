@@ -6,4 +6,7 @@
     <cache-path
         name="converted_cache"
         path="converted/" />
+    <files-path
+        name="viewer_library"
+        path="viewer_library/files/" />
 </paths>
