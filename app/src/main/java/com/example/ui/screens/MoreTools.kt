@@ -36,10 +36,13 @@ private fun ocr(c: Context, uri: Uri, tree: String?): Pair<String, String> {
             scaleFactor = 3f, jpegQuality = 95
         ) { page, _, bytes ->
             pages++
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            val found = com.google.android.gms.tasks.Tasks.await(reader.process(InputImage.fromBitmap(bitmap, 0)))
-            text.append("--- Page $page ---\n").append(found.text).append("\n\n")
-            bitmap.recycle()
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@renderPdfPages
+            try {
+                val found = com.google.android.gms.tasks.Tasks.await(reader.process(InputImage.fromBitmap(bitmap, 0)))
+                text.append("--- Page $page ---\n").append(found.text).append("\n\n")
+            } finally {
+                bitmap.recycle()
+            }
         }
     } finally {
         reader.close()
@@ -75,6 +78,18 @@ fun ToolsButtons(
     val scope = rememberCoroutineScope()
     var web by remember { mutableStateOf<WebView?>(null) }
 
+    fun replaceWeb(next: WebView) {
+        web?.destroy()
+        web = next
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            web?.destroy()
+            web = null
+        }
+    }
+
     fun work(title: String, source: String, target: String, detail: String, job: suspend () -> Unit) {
         onCanvasState(
             ConversionCanvasState(
@@ -104,7 +119,8 @@ fun ToolsButtons(
 
     suspend fun copy(uri: Uri, name: String) = withContext(Dispatchers.IO) {
         File(c.cacheDir, name).also { f ->
-            c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+            val input = c.contentResolver.openInputStream(uri) ?: error("Could not read selected file.")
+            input.use { i -> f.outputStream().use { i.copyTo(it) } }
         }
     }
 
@@ -131,10 +147,11 @@ fun ToolsButtons(
             work("Rendering Slides", "PPTX", "PDF", "Preparing slide layouts for print-quality PDF export…") {
                 val page = withContext(Dispatchers.IO) {
                     office(c, File(c.cacheDir, "in.pptx").also { f ->
-                        c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+                        val input = c.contentResolver.openInputStream(uri) ?: error("Could not read selected slides.")
+                        input.use { i -> f.outputStream().use { i.copyTo(it) } }
                     }, "pptx")
                 }
-                web = offscreen(activity, page) { view ->
+                replaceWeb(offscreen(activity, page) { view ->
                     view.evaluateJavascript("window.slideSize") { json ->
                         val size = json.trim('[', ']').split(",").mapNotNull { it.toFloatOrNull() }
                         if (size.size != 2) {
@@ -172,7 +189,7 @@ fun ToolsButtons(
                             )
                         }
                     }
-                }
+                })
             }
         }
     }
@@ -192,7 +209,7 @@ fun ToolsButtons(
                         )
                     }
                 }
-                web = offscreen(activity, page) { view ->
+                replaceWeb(offscreen(activity, page) { view ->
                     view.evaluateJavascript("window.result") { json ->
                         work("Saving Workbook", "XLS", "XLSX", "Writing converted spreadsheet safely…") {
                             val data = json.trim('"').replace("\\/", "/")
@@ -217,7 +234,7 @@ fun ToolsButtons(
                             )
                         }
                     }
-                }
+                })
             }
         }
     }

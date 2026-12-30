@@ -19,10 +19,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 private enum class ToolsTab(val label: String) {
-    CONVERTERS("Converters"), IMAGES("Images"), RESCUE("Rescue")
+    CONVERTERS("Converters"), RESCUE("Rescue")
 }
 
-/** One tab row for converters, image tools, and File Rescue. */
+/** One tab row for converters and File Rescue. */
 @Composable
 fun ToolsScreen(customTreeUri: String?) {
     var tab by rememberSaveable { mutableStateOf(ToolsTab.CONVERTERS) }
@@ -41,11 +41,6 @@ fun ToolsScreen(customTreeUri: String?) {
                 label = { Text(ToolsTab.CONVERTERS.label) }
             )
             FilterChip(
-                selected = tab == ToolsTab.IMAGES,
-                onClick = { tab = ToolsTab.IMAGES },
-                label = { Text(ToolsTab.IMAGES.label) }
-            )
-            FilterChip(
                 selected = tab == ToolsTab.RESCUE,
                 onClick = { tab = ToolsTab.RESCUE },
                 label = { Text(ToolsTab.RESCUE.label) }
@@ -54,7 +49,6 @@ fun ToolsScreen(customTreeUri: String?) {
         Column(Modifier.weight(1f)) {
             when (tab) {
                 ToolsTab.CONVERTERS -> TerminalScreen(customTreeUri)
-                ToolsTab.IMAGES -> ImagesScreen(customTreeUri)
                 ToolsTab.RESCUE -> RescueScreen(customTreeUri)
             }
         }

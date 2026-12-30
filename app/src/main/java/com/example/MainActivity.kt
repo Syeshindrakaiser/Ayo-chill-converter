@@ -2,7 +2,6 @@ package com.example
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,11 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -45,9 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -66,8 +61,6 @@ import com.example.ui.components.HydrogenBrandMark
 import com.example.ui.screens.ConvertScreen
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.Visibility
 import com.example.ui.screens.HistoryScreen
@@ -77,7 +70,6 @@ import com.example.ui.theme.YoHydrogenTheme
 
 object Routes {
     const val VIEWER = "viewer"
-    const val IMAGES = "images"
     const val TERMINAL = "terminal"
     const val HOME = "home"
     const val CONVERT = "convert"

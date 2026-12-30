@@ -173,7 +173,8 @@ private fun open(c: Context, uri: Uri): Triple<String, String, View_> {
     } ?: uri.lastPathSegment ?: "file"
     val declared = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
     val f = File(c.cacheDir, if (declared.isNotEmpty()) "viewer.$declared" else "viewer.bin")
-    c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+    val input = c.contentResolver.openInputStream(uri) ?: error("Could not read this file.")
+    input.use { i -> f.outputStream().use { i.copyTo(it) } }
 
     var resolvedExt = declared.ifEmpty { "file" }
     fun zip(read: (ZipFile) -> String) = View_.Words(ZipFile(f).use(read))
@@ -234,9 +235,13 @@ private fun extractAll(c: Context, a: View_.Archive, done: (Float) -> Unit): Str
                 put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name.substringAfterLast('/'))
                 put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, root + name.substringBeforeLast('/', ""))
             }
-            val uri = c.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
-            c.contentResolver.openOutputStream(uri)!!.use { o ->
-                z.getInputStream(z.getEntry(name)).use { input ->
+            val entry = z.getEntry(name) ?: continue
+            val uri = c.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return "Could not create extracted file in Downloads"
+            val out = c.contentResolver.openOutputStream(uri)
+                ?: return "Could not write extracted file to Downloads"
+            out.use { o ->
+                z.getInputStream(entry).use { input ->
                     while (total <= 1L shl 30) {
                         val n = input.read(buffer)
                         if (n < 0) break
@@ -295,8 +300,11 @@ private fun ArchiveList(a: View_.Archive, modifier: Modifier, openFile: (Uri) ->
                         try {
                             val out = withContext(Dispatchers.IO) {
                                 val out = File(c.cacheDir, "entry/" + File(name).name)
-                                out.parentFile!!.mkdirs()
-                                ZipFile(a.file).use { z -> z.getInputStream(z.getEntry(dir + name)).use { i -> out.outputStream().use { i.copyTo(it) } } }
+                                out.parentFile?.mkdirs()
+                                ZipFile(a.file).use { z ->
+                                    val entry = z.getEntry(dir + name) ?: error("Entry not found in archive.")
+                                    z.getInputStream(entry).use { i -> out.outputStream().use { i.copyTo(it) } }
+                                }
                                 out
                             }
                             openFile(Uri.fromFile(out))

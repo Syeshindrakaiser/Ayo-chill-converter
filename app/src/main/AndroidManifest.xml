@@ -45,7 +45,7 @@
                 <data android:mimeType="model/*" />
                 <data android:mimeType="message/*" />
             </intent-filter>
-            <!-- Allow sharing files directly into Yo Hydrogen from other apps -->
+            <!-- Allow sharing files directly into Ayo Converter from other apps -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />

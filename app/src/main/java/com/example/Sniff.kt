@@ -110,7 +110,8 @@ private fun sniffOle(f: File): String? = runCatching {
 }.getOrNull()
 
 internal fun sniffMedia(c: Context, uri: Uri): String? = runCatching {
-    when (sniffExt(firstBytes { c.contentResolver.openInputStream(uri)!! })) {
+    val ext = sniffExt(firstBytes { c.contentResolver.openInputStream(uri) ?: throw java.io.IOException("Unreadable URI") })
+    when (ext) {
         "mp4" -> "video/mp4"
         "mkv" -> "video/x-matroska"
         "avi" -> "video/avi"

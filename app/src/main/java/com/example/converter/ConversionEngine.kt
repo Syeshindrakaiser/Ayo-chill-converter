@@ -167,8 +167,10 @@ class ConversionEngine(private val context: Context) {
                     mimeType = target.mimeType,
                     customTreeUri = options.customTreeUri
                 ) { stream ->
-                    if (target == OutputFormat.DOCX) resolver.openInputStream(file.uri)!!.use { input ->
-                        PDDocument.load(input).use { PdfToDocx.write(it, stream) }
+                    if (target == OutputFormat.DOCX) {
+                        val input = resolver.openInputStream(file.uri)
+                            ?: throw IOException("Unable to read PDF file.")
+                        input.use { PDDocument.load(it).use { doc -> PdfToDocx.write(doc, stream) } }
                     }
                     else stream.write(text.toByteArray(Charsets.UTF_8))
                 }

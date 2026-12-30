@@ -47,6 +47,7 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
     var busy by remember { mutableStateOf(false) }
 
     fun run(uri: Uri) {
+        if (busy) return
         busy = true
         canvasState = ConversionCanvasState(
             stage = ConversionStage.WORKING,
@@ -109,6 +110,7 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
     }
 
     fun runDocx(uri: Uri) {
+        if (busy) return
         busy = true
         canvasState = ConversionCanvasState(
             stage = ConversionStage.WORKING,
@@ -121,8 +123,10 @@ fun TerminalScreen(customTreeUri: String?, modifier: Modifier = Modifier) {
             val nextState = withContext(Dispatchers.IO) {
                 val temp = File(context.cacheDir, "docx2pdf.pdf")
                 try {
-                    val count = context.contentResolver.openInputStream(uri)!!.use { input ->
-                        temp.outputStream().use { DocxToPdf.convert(input, it) }
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: error("Could not open selected document.")
+                    val count = input.use { stream ->
+                        temp.outputStream().use { DocxToPdf.convert(stream, it) }
                     }
                     val saved = OutputStorage(context).writeUniqueFile(
                         stem = "terminal_output",

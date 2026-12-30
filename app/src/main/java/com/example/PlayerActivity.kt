@@ -301,7 +301,8 @@ private fun PlayerButton(icon: ImageVector, label: String, tint: Color = Color.W
 }
 
 private fun deleteTrack(c: Context, t: Track): Boolean = runCatching {
-    if (t.uri.scheme == "file") File(t.uri.path!!).delete() else DocumentsContract.deleteDocument(c.contentResolver, t.uri)
+    if (t.uri.scheme == "file") t.uri.path?.let { File(it).delete() } ?: false
+    else DocumentsContract.deleteDocument(c.contentResolver, t.uri)
 }.getOrDefault(false)
 
 private fun setRingtone(context: Context, t: Track) {
@@ -317,9 +318,13 @@ private fun setRingtone(context: Context, t: Track) {
             put(MediaStore.MediaColumns.MIME_TYPE, t.mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Ringtones/")
         }
-        val copy = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)!!
-        context.contentResolver.openOutputStream(copy)!!.use { out -> context.contentResolver.openInputStream(t.uri)!!.use { it.copyTo(out) } }
+        val copy = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return@runCatching false
+        val out = context.contentResolver.openOutputStream(copy) ?: return@runCatching false
+        val input = context.contentResolver.openInputStream(t.uri) ?: return@runCatching false
+        out.use { o -> input.use { it.copyTo(o) } }
         RingtoneManager.setActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE, copy)
-    }.isSuccess
+        true
+    }.getOrDefault(false)
     toast(if (set) "Ringtone set" else "Android can't use this file as a ringtone")
 }

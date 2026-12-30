@@ -1,41 +1,46 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.playMedia
 import com.example.rescue.RescueManager
 import com.example.rescue.SalvagedOutput
 import com.example.ui.components.AyoButton
+import com.example.ui.components.AyoShape
+import com.example.ui.theme.StatusWarning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,14 +48,14 @@ import kotlinx.coroutines.withContext
 /**
  * Built-in offline "File Rescue" tool.
  * Pick any broken file; the engine repairs/salvages what it can without network access,
- * lists every produced artifact, and opens audio/video through the existing player.
+ * lists every produced artifact, and opens audio/video through the built-in player.
  */
 @Composable
 fun RescueScreen(customTreeUri: String?) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
 
-    var log by remember { mutableStateOf("$ ready — pick a broken file\n") }
+    var log by remember { mutableStateOf("Ready — choose a broken file to inspect and salvage offline.") }
     var busy by remember { mutableStateOf(false) }
     var fraction by remember { mutableDoubleStateOf(0.0) }
     var outputs by remember { mutableStateOf<List<SalvagedOutput>>(emptyList()) }
@@ -75,21 +80,35 @@ fun RescueScreen(customTreeUri: String?) {
     }
 
     val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        busy = true; outputs = emptyList(); fraction = 0.0; note = ""
-        log = "$ file rescue — offline repair\n"
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        busy = true
+        outputs = emptyList()
+        fraction = 0.0
+        note = ""
+        log = "Scanning file offline…"
+        val logBuffer = StringBuilder("Starting offline repair…\n")
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { RescueManager.run(
-                    context = context,
-                    uri = uri,
-                    customTreeUri = customTreeUri,
-                    onLog = { log += it + "\n" },
-                    onFraction = { fraction = it }
-                ) }
+                runCatching {
+                    RescueManager.run(
+                        context = context,
+                        uri = uri,
+                        customTreeUri = customTreeUri,
+                        onLog = { line ->
+                            val snapshot = synchronized(logBuffer) {
+                                logBuffer.append(line).append('\n')
+                                logBuffer.toString()
+                            }
+                            scope.launch(Dispatchers.Main.immediate) { log = snapshot }
+                        },
+                        onFraction = { value ->
+                            scope.launch(Dispatchers.Main.immediate) { fraction = value }
+                        }
+                    )
+                }
             }
             val report = result.getOrElse {
-                note = "Rescue failed: ${it.message}"
+                note = "Rescue failed: ${it.message ?: "Unable to read this file."}"
                 busy = false
                 return@launch
             }
@@ -102,24 +121,33 @@ fun RescueScreen(customTreeUri: String?) {
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("File Rescue", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "Offline repair for broken images, audio, video, ZIP/RAR/7z archives, PDFs and documents. " +
+            "Offline repair for broken images, audio, video, ZIP/RAR/7z archives, PDFs, and documents. " +
                 "Salvaged pieces are rebuilt into openable files; the original is never changed.",
-            style = MaterialTheme.typography.bodySmall, color = Color.Gray
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        if (busy) LinearProgressIndicator(
-            progress = { fraction.toFloat().coerceIn(0.02f, 1f) },
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (busy) {
+            LinearProgressIndicator(
+                progress = { fraction.toFloat().coerceIn(0.02f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+            )
+        }
 
-        androidx.compose.material3.Surface(
-            shape = com.example.ui.components.AyoShape,
+        Surface(
+            shape = AyoShape,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -131,15 +159,17 @@ fun RescueScreen(customTreeUri: String?) {
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
-                Text(
-                    text = log.ifBlank { "Choose a broken file below to inspect and salvage it offline." },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .verticalScroll(rememberScrollState())
-                )
+                SelectionContainer {
+                    Text(
+                        text = log.ifBlank { "Choose a broken file below to inspect and salvage it offline." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(148.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
             }
         }
 
@@ -151,26 +181,52 @@ fun RescueScreen(customTreeUri: String?) {
             },
             enabled = !busy,
             shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth().height(52.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("rescue_pick_button")
         ) {
             Text(if (busy) "Rescuing…" else "Choose a broken file")
         }
 
-        if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.bodySmall, color = Color(0xFFB54708))
+        if (note.isNotBlank()) {
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = StatusWarning
+            )
+        }
 
         outputs.forEach { out ->
-            androidx.compose.material3.Surface(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceVariant
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
-                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(out.label, style = MaterialTheme.typography.titleSmall)
-                        Text(out.fileName, style = MaterialTheme.typography.bodySmall, color = Color.Gray, maxLines = 1)
+                        Text(
+                            text = out.fileName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    OutlinedButton({ open(out) }) { Text("Open") }
-                    OutlinedButton({ share(out) }) { Text("Share") }
+                    OutlinedButton(
+                        onClick = { open(out) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Open") }
+                    OutlinedButton(
+                        onClick = { share(out) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Share") }
                 }
             }
         }
