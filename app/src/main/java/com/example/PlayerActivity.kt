@@ -1,24 +1,30 @@
 package com.example
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.BitmapFactory
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.Surface
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
-import java.io.File
-import android.content.Context
-import android.content.Intent
-import android.graphics.BitmapFactory
-import android.net.Uri
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.StarBorder
@@ -26,6 +32,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -34,6 +41,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,8 +56,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 data class Track(val uri: Uri, val name: String, val mime: String)
 
@@ -107,6 +118,9 @@ private fun PlayerScreen(
     close: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val scope = rememberCoroutineScope()
     val items = remember { tracks.toMutableStateList() }
     val player = remember {
         val renderers = DefaultRenderersFactory(context)
@@ -125,21 +139,109 @@ private fun PlayerScreen(
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(true) }
     var speed by remember { mutableFloatStateOf(1f) }
+    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var art by remember { mutableStateOf<ByteArray?>(null) }
     var title by remember { mutableStateOf<String?>(null) }
     var artist by remember { mutableStateOf("") }
+    var showBrightness by remember { mutableStateOf(false) }
+    var showVolume by remember { mutableStateOf(false) }
+    var brightness by remember { mutableFloatStateOf(readSystemBrightnessFraction(context)) }
+    val maxVolume = remember(audioManager) { readMaxMediaVolume(audioManager) }
+    var volume by remember { mutableIntStateOf(readMediaVolume(audioManager)) }
+    var muted by remember { mutableStateOf(volume == 0) }
+    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var pendingWriteAction by remember { mutableStateOf<String?>(null) }
 
     val current = items.getOrNull(index) ?: return
     val video = current.mime.startsWith("video/")
+    var favorite by remember(current.uri) { mutableStateOf(isTrackFavorite(context, current.uri)) }
     var info by remember { mutableStateOf(false) }
     BackHandler { close() }
 
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
+
+    fun setWindowBrightness(value: Float) {
+        val clamped = value.coerceIn(0.05f, 1f)
+        brightness = clamped
+        activity?.window?.let { win ->
+            win.attributes = win.attributes.apply { screenBrightness = clamped }
+        }
+    }
+
+    fun resetWindowBrightness() {
+        activity?.window?.let { win ->
+            win.attributes = win.attributes.apply {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
+        brightness = readSystemBrightnessFraction(context)
+        Toast.makeText(context, "Brightness set to auto", Toast.LENGTH_SHORT).show()
+    }
+
+    fun runRingtoneApply() {
+        scope.launch {
+            setAudioAsRingtone(context, current)
+                .onSuccess { label ->
+                    Toast.makeText(context, "Set \"$label\" as ringtone", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Couldn't set ringtone", Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    fun runSystemBrightnessApply() {
+        val ok = applySystemBrightness(context, brightness)
+        Toast.makeText(
+            context,
+            if (ok) "System brightness updated" else "Couldn't update system brightness",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    val writeSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val action = pendingWriteAction
+        pendingWriteAction = null
+        if (!canModifySystemSettings(context)) {
+            Toast.makeText(context, "Allow \"Modify system settings\" to use this control", Toast.LENGTH_LONG).show()
+            return@rememberLauncherForActivityResult
+        }
+        when (action) {
+            "ringtone" -> runRingtoneApply()
+            "brightness" -> runSystemBrightnessApply()
+        }
+    }
+
+    var writeSettingsPromptAction by remember { mutableStateOf<String?>(null) }
+
+    fun launchWriteSettings(action: String) {
+        pendingWriteAction = action
+        runCatching {
+            writeSettingsLauncher.launch(
+                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+            )
+        }.onFailure {
+            pendingWriteAction = null
+            Toast.makeText(context, "Couldn't open Modify system settings", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun requestWriteSettingsThen(action: String, run: () -> Unit) {
+        if (canModifySystemSettings(context)) {
+            run()
+        } else {
+            writeSettingsPromptAction = action
+        }
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { failed = true }
@@ -163,6 +265,7 @@ private fun PlayerScreen(
             art = player.mediaMetadata.artworkData
             title = player.mediaMetadata.title?.toString()
             artist = player.mediaMetadata.artist?.toString().orEmpty()
+            volume = readMediaVolume(audioManager)
             delay(250)
         }
     }
@@ -173,11 +276,21 @@ private fun PlayerScreen(
     Box(Modifier.fillMaxSize().background(background)) {
         if (video) {
             AndroidView(
-                factory = { PlayerView(it).apply { useController = false; this.player = player } },
+                factory = { PlayerView(it).apply { useController = false; this.player = player; this.resizeMode = resizeMode } },
+                update = { it.resizeMode = resizeMode },
                 modifier = Modifier.fillMaxSize()
             )
         }
-        Box(Modifier.fillMaxSize().pointerInput(video) { detectTapGestures { if (video) controls = !controls } })
+        Box(
+            Modifier.fillMaxSize().pointerInput(video, locked) {
+                detectTapGestures {
+                    if (locked) return@detectTapGestures
+                    showBrightness = false
+                    showVolume = false
+                    if (video) controls = !controls
+                }
+            }
+        )
         if (!video && bitmap != null) {
             val wide = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
             Image(bitmap, null, if (wide) Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).fillMaxHeight(0.38f).fillMaxWidth(0.5f)
@@ -238,49 +351,228 @@ private fun PlayerScreen(
                 Text("This file can't be played here", color = Color.White)
             }
         }
-        if (controls) {
+        if (locked) {
+            Box(
+                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+                contentAlignment = Alignment.TopEnd
+            ) {
+                IconButton(
+                    onClick = { locked = false; controls = true },
+                    modifier = Modifier.padding(12.dp).testTag("player_unlock_button")
+                ) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = "Unlock controls", tint = Color.White)
+                    }
+                }
+            }
+        } else if (controls && !failed) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(verticalAlignment = Alignment.Top) {
-                    Box(
-                        Modifier.padding(12.dp).size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f))
-                            .clickable { close() },
-                        contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Filled.ArrowBackIosNew, "Back", Modifier.size(20.dp), tint = Color.White) }
-                    Spacer(Modifier.weight(1f))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box {
-                        PlayerButton(Icons.Filled.MoreVert, "More") { menu = true }
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Delete permanently") }, { menu = false; confirmDelete = true })
-                            DropdownMenuItem({ Text("File info") }, { menu = false; info = true })
-                            DropdownMenuItem({ Text("Playback speed • ${speed}x") }, {
-                                speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
-                                player.setPlaybackSpeed(speed)
-                            })
+                    IconButton(
+                        onClick = close,
+                        modifier = Modifier.padding(8.dp).testTag("player_back_button")
+                    ) {
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.ArrowBackIosNew, "Back", Modifier.size(20.dp), tint = Color.White)
                         }
                     }
-                    PlayerButton(Icons.Filled.Share, "Share") {
-                        runCatching {
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(current.mime)
-                                .putExtra(Intent.EXTRA_STREAM, current.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(end = 4.dp, top = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PlayerButton(
+                            icon = if (favorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            label = if (favorite) "Remove from favorites" else "Add to favorites",
+                            tint = if (favorite) Color(0xFFFFD54F) else Color.White,
+                            testTag = "player_favorite_button"
+                        ) {
+                            favorite = toggleTrackFavorite(context, current.uri)
                         }
-                    }
+                        PlayerButton(
+                            icon = Icons.Filled.Brightness6,
+                            label = "Brightness",
+                            tint = if (showBrightness) Color(0xFFFFD54F) else Color.White,
+                            testTag = "player_brightness_button"
+                        ) {
+                            showBrightness = !showBrightness
+                            if (showBrightness) showVolume = false
+                        }
+                        PlayerButton(
+                            icon = if (muted || volume == 0) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                            label = "Volume",
+                            tint = if (showVolume) Color(0xFFFFD54F) else Color.White,
+                            testTag = "player_volume_button"
+                        ) {
+                            showVolume = !showVolume
+                            if (showVolume) showBrightness = false
+                        }
+                        PlayerButton(
+                            icon = Icons.Filled.ScreenRotation,
+                            label = "Rotate screen",
+                            testTag = "player_rotate_button"
+                        ) {
+                            val rotation = view.display?.rotation ?: Surface.ROTATION_0
+                            val isLandscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+                            activity?.requestedOrientation = if (isLandscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            }
+                        }
+                        if (video) {
+                            PlayerButton(
+                                icon = Icons.Filled.AspectRatio,
+                                label = "Aspect ratio",
+                                testTag = "player_aspect_button"
+                            ) {
+                                resizeMode = when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
+                                val label = when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom / crop"
+                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
+                                    else -> "Fit screen"
+                                }
+                                Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        PlayerButton(
+                            icon = Icons.Filled.LockOpen,
+                            label = "Lock controls",
+                            testTag = "player_lock_button"
+                        ) {
+                            showBrightness = false
+                            showVolume = false
+                            locked = true
+                        }
+                        PlayerButton(
+                            icon = Icons.Filled.Share,
+                            label = "Share",
+                            testTag = "player_share_button"
+                        ) {
+                            runCatching {
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(current.mime)
+                                    .putExtra(Intent.EXTRA_STREAM, current.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+                            }
+                        }
+                        Box {
+                            PlayerButton(Icons.Filled.MoreVert, "More", testTag = "player_more_button") { menu = true }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete permanently") },
+                                    onClick = { menu = false; confirmDelete = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("File info") },
+                                    onClick = { menu = false; info = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Playback speed • ${speed}x") },
+                                    onClick = {
+                                        speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
+                                        player.setPlaybackSpeed(speed)
+                                    }
+                                )
+                                if (!video) {
+                                    DropdownMenuItem(
+                                        text = { Text("Set as ringtone") },
+                                        onClick = {
+                                            menu = false
+                                            requestWriteSettingsThen("ringtone") { runRingtoneApply() }
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (showBrightness) {
+                    BrightnessPanel(
+                        brightness = brightness,
+                        onBrightnessChange = ::setWindowBrightness,
+                        onApplySystem = { requestWriteSettingsThen("brightness") { runSystemBrightnessApply() } },
+                        onResetAuto = ::resetWindowBrightness,
+                        onDismiss = { showBrightness = false },
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp)
+                    )
+                }
+                if (showVolume) {
+                    VolumePanel(
+                        volume = volume,
+                        maxVolume = maxVolume,
+                        muted = muted,
+                        onVolumeChange = { newVol ->
+                            volume = newVol.coerceIn(0, maxVolume)
+                            muted = volume == 0
+                            player.volume = if (muted) 0f else 1f
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
+                        },
+                        onToggleMute = {
+                            muted = !muted
+                            player.volume = if (muted) 0f else 1f
+                        },
+                        onDismiss = { showVolume = false },
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp)
+                    )
+                }
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                     Text(title ?: current.name, color = Color.White, fontSize = 18.sp, maxLines = 1,
                         overflow = TextOverflow.Clip, modifier = Modifier.basicMarquee())
                     if (artist.isNotEmpty()) Text(artist, color = Color.White, fontSize = 12.sp)
                     SeekBar(player, duration)
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                        PlayerButton(Icons.Filled.SkipPrevious, "Previous") { player.seekToPrevious() }
+                        PlayerButton(
+                            icon = when (repeatMode) {
+                                Player.REPEAT_MODE_ONE -> Icons.Filled.RepeatOne
+                                else -> Icons.Filled.Repeat
+                            },
+                            label = when (repeatMode) {
+                                Player.REPEAT_MODE_ONE -> "Repeat one"
+                                Player.REPEAT_MODE_ALL -> "Repeat all"
+                                else -> "Repeat off"
+                            },
+                            tint = if (repeatMode == Player.REPEAT_MODE_OFF) Color.White.copy(alpha = 0.6f) else Color(0xFFFFD54F),
+                            testTag = "player_repeat_button"
+                        ) {
+                            repeatMode = when (repeatMode) {
+                                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE
+                                Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
+                                else -> Player.REPEAT_MODE_OFF
+                            }
+                            player.repeatMode = repeatMode
+                        }
+                        PlayerButton(Icons.Filled.Replay10, "Rewind 10 seconds", testTag = "player_rewind_button") {
+                            player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                        }
+                        PlayerButton(Icons.Filled.SkipPrevious, "Previous", testTag = "player_prev_button") {
+                            player.seekToPrevious()
+                        }
                         FilledIconButton(
                             onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            modifier = Modifier.size(64.dp),
+                            modifier = Modifier.size(64.dp).testTag("player_play_pause_button"),
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFE8EAED), contentColor = Color.Black)
                         ) { Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play or pause") }
-                        PlayerButton(Icons.Filled.SkipNext, "Next") { player.seekToNext() }
+                        PlayerButton(Icons.Filled.SkipNext, "Next", testTag = "player_next_button") {
+                            player.seekToNext()
+                        }
+                        PlayerButton(Icons.Filled.Forward10, "Forward 10 seconds", testTag = "player_forward_button") {
+                            val target = player.currentPosition + 10_000L
+                            player.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
+                        }
                     }
                 }
             }
@@ -312,6 +604,33 @@ private fun PlayerScreen(
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        )
+    }
+    writeSettingsPromptAction?.let { action ->
+        val explanation = if (action == "ringtone") {
+            "To set \"${current.name}\" as your ringtone, Android requires enabling \"Modify system settings\" for Ayo Converter. Only your ringtone will be changed."
+        } else {
+            "To save this brightness level as your device brightness, Android requires enabling \"Modify system settings\" for Ayo Converter. Only system brightness will be changed."
+        }
+        AlertDialog(
+            onDismissRequest = { writeSettingsPromptAction = null },
+            title = { Text("Allow modifying system settings?") },
+            text = { Text(explanation) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        writeSettingsPromptAction = null
+                        launchWriteSettings(action)
+                    },
+                    modifier = Modifier.testTag("player_write_settings_continue_button")
+                ) { Text("Open Settings") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { writeSettingsPromptAction = null },
+                    modifier = Modifier.testTag("player_write_settings_cancel_button")
+                ) { Text("Cancel") }
+            }
         )
     }
 }
@@ -353,8 +672,25 @@ private fun SeekBar(player: ExoPlayer, duration: Long) {
 }
 
 @Composable
-private fun PlayerButton(icon: ImageVector, label: String, tint: Color = Color.White, onClick: () -> Unit) {
-    IconButton(onClick = onClick) { Icon(icon, label, tint = tint) }
+private fun PlayerButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color = Color.White,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
+    ) {
+        Icon(icon, label, tint = tint)
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun deleteTrack(c: Context, t: Track): Boolean = runCatching {

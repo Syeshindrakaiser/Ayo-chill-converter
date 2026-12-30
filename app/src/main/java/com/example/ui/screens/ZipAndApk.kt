@@ -4,6 +4,11 @@ import com.example.ui.components.AyoOutlinedButton
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -12,8 +17,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,16 +52,52 @@ import java.io.File
 import kotlin.math.sin
 import kotlinx.coroutines.*
 
-internal class ApkInfo(val file: File, val label: String, val detail: String, val icon: Bitmap?, val valid: Boolean)
+import java.security.MessageDigest
+
+internal class ApkInfo(
+    val file: File,
+    val label: String,
+    val packageName: String,
+    val detail: String,
+    val signerSummary: String,
+    val icon: Bitmap?,
+    val valid: Boolean
+)
+
+@Suppress("DEPRECATION")
+private fun readSignerSummary(pm: android.content.pm.PackageManager, path: String): String = runCatching {
+    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+    } else {
+        android.content.pm.PackageManager.GET_SIGNATURES
+    }
+    val sigPkg = pm.getPackageArchiveInfo(path, flags) ?: return@runCatching "Signature unavailable"
+    val rawSig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        sigPkg.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+    } else {
+        sigPkg.signatures?.firstOrNull()?.toByteArray()
+    } ?: return@runCatching "Unsigned or unverifiable"
+    val digest = MessageDigest.getInstance("SHA-256").digest(rawSig)
+    val shortHex = digest.take(6).joinToString(":") { "%02X".format(it) }
+    "SHA-256: $shortHex…"
+}.getOrDefault("Signature unavailable")
 
 internal fun readApk(c: Context, f: File, name: String): ApkInfo {
     val pm = c.packageManager
     val pkg = pm.getPackageArchiveInfo(f.path, 0)
     val app = pkg?.applicationInfo?.apply { sourceDir = f.path; publicSourceDir = f.path }
     val size = "%.1f MB".format(f.length() / 1048576.0)
-    return ApkInfo(f, app?.loadLabel(pm)?.toString() ?: name,
-        pkg?.versionName?.let { "Version $it, $size" } ?: size,
-        app?.loadIcon(pm)?.toBitmap(192, 192), app != null)
+    val pkgName = pkg?.packageName ?: "Unknown package"
+    val signer = if (pkg != null) readSignerSummary(pm, f.path) else "Signature unavailable"
+    return ApkInfo(
+        file = f,
+        label = app?.loadLabel(pm)?.toString() ?: name,
+        packageName = pkgName,
+        detail = pkg?.versionName?.let { "Version $it, $size" } ?: size,
+        signerSummary = signer,
+        icon = app?.loadIcon(pm)?.toBitmap(192, 192),
+        valid = app != null
+    )
 }
 
 @Composable
@@ -63,17 +106,75 @@ internal fun ApkCard(apk: ApkInfo, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember(apk) { mutableStateOf(false) }
     var note by remember(apk) { mutableStateOf(if (apk.valid) "" else "This APK is damaged or incomplete.") }
+    var showPermissionPrompt by remember(apk) { mutableStateOf(false) }
+    var showInstallConfirm by remember(apk) { mutableStateOf(false) }
+
+    suspend fun copyApkToShareUri(): Uri {
+        val safeName = apk.label.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifBlank { "app" }
+        return withContext(Dispatchers.IO) {
+            val dir = File(c.cacheDir, "apk_share").apply { mkdirs() }
+            val copy = apk.file.copyTo(File(dir, "$safeName.apk"), true)
+            FileProvider.getUriForFile(c, "${c.packageName}.fileprovider", copy)
+        }
+    }
+
+    fun launchInstaller() {
+        busy = true
+        note = "Preparing installer…"
+        scope.launch {
+            try {
+                val uri = copyApkToShareUri()
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                c.startActivity(intent)
+                note = ""
+            } catch (e: Exception) {
+                note = "Couldn't open the installer: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || c.packageManager.canRequestPackageInstalls()) {
+            launchInstaller()
+        } else {
+            note = "Allow \"Install unknown apps\" for Ayo Converter to install this APK."
+        }
+    }
+
+    fun onInstallClicked() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !c.packageManager.canRequestPackageInstalls()) {
+            showPermissionPrompt = true
+        } else {
+            showInstallConfirm = true
+        }
+    }
+
+    fun openUnknownSourcesSettings() {
+        note = "Allow \"Install unknown apps\" for Ayo Converter to install this APK."
+        runCatching {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${c.packageName}")
+            )
+            unknownSourcesLauncher.launch(settingsIntent)
+        }.onFailure { e ->
+            note = "Couldn't open install permission settings: ${e.message}"
+        }
+    }
+
     fun shareApk() {
         busy = true
         note = ""
         scope.launch {
             try {
                 val safeName = apk.label.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifBlank { "app" }
-                val uri = withContext(Dispatchers.IO) {
-                    val dir = File(c.cacheDir, "converted").apply { mkdirs() }
-                    val copy = apk.file.copyTo(File(dir, "$safeName.apk"), true)
-                    FileProvider.getUriForFile(c, "${c.packageName}.fileprovider", copy)
-                }
+                val uri = copyApkToShareUri()
                 val intent = Intent(Intent.ACTION_SEND)
                     .setType("application/vnd.android.package-archive")
                     .putExtra(Intent.EXTRA_STREAM, uri)
@@ -87,30 +188,121 @@ internal fun ApkCard(apk: ApkInfo, close: () -> Unit) {
             }
         }
     }
+
     val float by rememberInfiniteTransition(label = "float").animateFloat(-5f, 5f,
         infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "y")
     val shape = RoundedCornerShape(14.dp)
     Dialog(onDismissRequest = close) {
         MaterialTheme(colorScheme = lightColorScheme()) {
             Surface(shape = RoundedCornerShape(24.dp), color = Color.White, shadowElevation = 12.dp) {
-                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    apk.icon?.let {
-                        Image(it.asImageBitmap(), null, Modifier.size(80.dp).graphicsLayer { translationY = float.dp.toPx() })
+                Box(Modifier.fillMaxWidth()) {
+                    if (apk.valid) {
+                        IconButton(
+                            onClick = { shareApk() },
+                            enabled = !busy,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .testTag("apk_share_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share APK",
+                                tint = Color(0xFF555555)
+                            )
+                        }
                     }
-                    Text(apk.label, fontSize = 20.sp, textAlign = TextAlign.Center)
-                    Text(apk.detail, fontSize = 13.sp, color = Color.Gray)
-                    if (note.isNotEmpty()) Text(note, textAlign = TextAlign.Center)
-                    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        AyoOutlinedButton(close, Modifier.weight(1f).height(48.dp), shape = shape) { Text("Done") }
-                        if (apk.valid) Button({ shareApk() },
-                            Modifier.weight(1f).height(48.dp).clip(shape).background(AyoGradient), enabled = !busy, shape = shape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White)
-                        ) { Text("Share") }
+                    Column(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        apk.icon?.let {
+                            Image(it.asImageBitmap(), null, Modifier.size(80.dp).graphicsLayer { translationY = float.dp.toPx() })
+                        }
+                        Text(apk.label, fontSize = 20.sp, textAlign = TextAlign.Center)
+                        Text(apk.detail, fontSize = 13.sp, color = Color.Gray)
+                        if (apk.valid) {
+                            Text(
+                                text = "${apk.packageName}\n${apk.signerSummary}",
+                                fontSize = 11.sp,
+                                color = Color(0xFF666666),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        if (note.isNotEmpty()) Text(note, fontSize = 13.sp, color = Color(0xFF555555), textAlign = TextAlign.Center)
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            AyoOutlinedButton(
+                                close,
+                                Modifier.weight(1f).height(48.dp).testTag("apk_done_button"),
+                                shape = shape
+                            ) { Text("Done") }
+                            if (apk.valid) Button(
+                                { onInstallClicked() },
+                                Modifier.weight(1f).height(48.dp).clip(shape).background(AyoGradient).testTag("apk_install_button"),
+                                enabled = !busy,
+                                shape = shape,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White)
+                            ) { Text(if (busy) "Working…" else "Install") }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showPermissionPrompt) {
+        AlertDialog(
+            onDismissRequest = { showPermissionPrompt = false },
+            title = { Text("Permission required to install") },
+            text = {
+                Text(
+                    "Ayo Converter only installs an APK when you explicitly ask. To install ${apk.label} (${apk.packageName}), Android requires enabling \"Install unknown apps\" for Ayo Converter. Next, Android's system installer will ask you to review and confirm.\n\n${apk.signerSummary}"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPermissionPrompt = false
+                        openUnknownSourcesSettings()
+                    },
+                    modifier = Modifier.testTag("apk_permission_continue_button")
+                ) { Text("Allow & Continue") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPermissionPrompt = false },
+                    modifier = Modifier.testTag("apk_permission_cancel_button")
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showInstallConfirm) {
+        AlertDialog(
+            onDismissRequest = { showInstallConfirm = false },
+            title = { Text("Install ${apk.label}?") },
+            text = {
+                Text(
+                    "Package: ${apk.packageName}\n${apk.detail}\n${apk.signerSummary}\n\nOpen Android's system installer to review and install this APK? Only install APKs from sources you trust."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showInstallConfirm = false
+                        launchInstaller()
+                    },
+                    modifier = Modifier.testTag("apk_confirm_install_button")
+                ) { Text("Open installer") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showInstallConfirm = false },
+                    modifier = Modifier.testTag("apk_confirm_cancel_button")
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 
