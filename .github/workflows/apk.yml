@@ -17,8 +17,19 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Check signing configuration
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Cache signing keystore
-        if: ${{ secrets.KEYSTORE_BASE64 == '' }}
+        if: steps.signing.outputs.has_release_key != 'true'
         uses: actions/cache@v4
         with:
           path: debug.keystore
