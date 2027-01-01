@@ -73,6 +73,72 @@ object PkaWriter {
         return block.substring(0, from) + "\n" + out + block.substring(end)
     }
 
+    private fun syncChangedInterfaceIps(block: String, oldCfg: List<String>, newCfg: List<String>): String {
+        fun ifIpMap(cfg: List<String>): Map<String, Pair<String, String>> {
+            val out = LinkedHashMap<String, Pair<String, String>>()
+            var curIf = ""
+            for (raw in cfg) {
+                val t = raw.trim()
+                if (!raw.startsWith(' ') && !raw.startsWith('\t')) {
+                    curIf = if (t.startsWith("interface ", ignoreCase = true)) t.substringAfter(" ").trim() else ""
+                } else if (curIf.isNotEmpty() && t.startsWith("ip address ", ignoreCase = true)) {
+                    val parts = t.split(Regex("\\s+"))
+                    if (parts.size >= 4 && parts[2].contains('.')) {
+                        out[curIf.lowercase()] = parts[2] to parts[3]
+                    }
+                }
+            }
+            return out
+        }
+        val oldIps = ifIpMap(oldCfg)
+        val newIps = ifIpMap(newCfg)
+        var updated = block
+        for ((iface, newPair) in newIps) {
+            val oldPair = oldIps[iface] ?: continue
+            if (oldPair == newPair) continue
+            val escOldIp = Regex.escape(esc(oldPair.first))
+            val escOldMask = Regex.escape(esc(oldPair.second))
+            val portIpRe = Regex("<IP>$escOldIp</IP>(\\s*<SUBNET>$escOldMask</SUBNET>)?")
+            val match = portIpRe.find(updated) ?: continue
+            val replacement = "<IP>${esc(newPair.first)}</IP>" +
+                if (match.groupValues[1].isNotEmpty()) {
+                    val ws = match.groupValues[1].substringBefore("<SUBNET>")
+                    "$ws<SUBNET>${esc(newPair.second)}</SUBNET>"
+                } else ""
+            updated = updated.replaceRange(match.range, replacement)
+        }
+        return updated
+    }
+
+    private fun patchEndHostPort(block: String, old: PtNetDevice, new: PtNetDevice): String {
+        val portMatches = Regex("<PORT>[\\s\\S]*?</PORT>").findAll(block).toList()
+        if (portMatches.isEmpty()) {
+            var updated = block
+            if (old.ip != new.ip) updated = setTag(updated, "IP", new.ip)
+            if (old.mask != new.mask) updated = setTag(updated, "SUBNET", new.mask)
+            if (old.gw != new.gw) updated = setTag(updated, "PORT_GATEWAY", new.gw)
+            if (old.dhcp != new.dhcp) updated = setTag(updated, "PORT_DHCP_ENABLE", new.dhcp.toString())
+            return updated
+        }
+        val oldIpEsc = old.ip?.takeIf { it.isNotBlank() }?.let { Regex.escape(esc(it)) }
+        val targetMatch = (if (oldIpEsc != null) {
+            portMatches.firstOrNull { Regex("<IP>$oldIpEsc</IP>").containsMatchIn(it.value) }
+        } else null)
+            ?: portMatches.firstOrNull { m ->
+                val t = Regex("<TYPE[^>]*>([^<]*)</TYPE>").find(m.value)?.groupValues?.getOrNull(1).orEmpty().lowercase()
+                t.isNotEmpty() && !t.contains("bluetooth") && !t.contains("usb") &&
+                    !t.contains("rs232") && !t.contains("console") && !t.contains("modem")
+            }
+            ?: portMatches.first()
+
+        var portXml = targetMatch.value
+        if (old.ip != new.ip) portXml = setTag(portXml, "IP", new.ip)
+        if (old.mask != new.mask) portXml = setTag(portXml, "SUBNET", new.mask)
+        if (old.gw != new.gw) portXml = setTag(portXml, "PORT_GATEWAY", new.gw)
+        if (old.dhcp != new.dhcp) portXml = setTag(portXml, "PORT_DHCP_ENABLE", new.dhcp.toString())
+        return block.replaceRange(targetMatch.range, portXml)
+    }
+
     fun patch(original: ByteArray, before: PtNet, after: PtNet): ByteArray {
         var xml = String(decrypt(original), Charsets.ISO_8859_1)
         for ((old, new) in before.devices.zip(after.devices)) {
@@ -85,10 +151,11 @@ object PkaWriter {
             var b = -1
             while (a in 0 until netEnd) {
                 b = xml.indexOf("</DEVICE>", a)
+                if (b < 0 || b > netEnd) break
                 if (name.containsMatchIn(xml.substring(a, b))) break
                 a = xml.indexOf("<DEVICE>", b)
             }
-            require(a in 0 until netEnd) { "Device ${old.name} not found in file" }
+            require(a in 0 until netEnd && b > a) { "Device ${old.name} not found in file" }
             var block = xml.substring(a, b)
             if (old.power != new.power) block = setTag(block, "POWER", new.power.toString())
             if (old.config != new.config) {
@@ -97,10 +164,12 @@ object PkaWriter {
                 val running = Regex("<RUNNINGCONFIG>([\\s\\S]*?)</RUNNINGCONFIG>").find(block)?.groupValues?.get(1)
                 val startup = Regex("<STARTUPCONFIG>([\\s\\S]*?)</STARTUPCONFIG>").find(block)?.groups?.get(1)
                 if (running != null && startup != null) block = block.replaceRange(startup.range, running)
+                block = syncChangedInterfaceIps(block, old.config, new.config)
             }
-            if (old.ip != new.ip) block = setTag(block, "IP", new.ip)
-            if (old.mask != new.mask) block = setTag(block, "SUBNET", new.mask)
-            if (old.gw != new.gw) block = setTag(setTag(block, "PORT_GATEWAY", new.gw), "GATEWAY", new.gw)
+            if (old.type == "Pc" || old.type == "Server") {
+                block = patchEndHostPort(block, old, new)
+                if (old.gw != new.gw) block = setTag(block, "GATEWAY", new.gw)
+            }
             xml = xml.substring(0, a) + block + xml.substring(b)
         }
         return encrypt(xml.toByteArray(Charsets.ISO_8859_1))

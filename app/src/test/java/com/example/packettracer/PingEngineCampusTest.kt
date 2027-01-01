@@ -924,4 +924,185 @@ class PingEngineCampusTest {
             dhcpEst.supportsBestEffortRetry()
         )
     }
+
+    @Test
+    fun `autofix repairs duplicate ips, ospf duplicate router-ids, and unambiguous no_ip hosts`() {
+        val mls1 = PtNetDevice(
+            name = "MLS1",
+            type = "Switch",
+            power = true,
+            config = listOf(
+                "ip routing",
+                "interface Vlan10",
+                " ip address 192.168.10.1 255.255.255.0",
+                "interface GigabitEthernet0/1",
+                " switchport mode trunk",
+                " switchport trunk allowed vlan 10,20",
+                "interface GigabitEthernet0/2",
+                " switchport mode access",
+                " switchport access vlan 10",
+                "router ospf 1",
+                " router-id 1.1.1.1"
+            ),
+            ip = null,
+            mask = null,
+            gw = null
+        )
+        val mls2 = PtNetDevice(
+            name = "MLS2",
+            type = "Switch",
+            power = true,
+            config = listOf(
+                "ip routing",
+                "interface Vlan10",
+                " ip address 192.168.10.1 255.255.255.0",
+                "interface GigabitEthernet0/1",
+                " switchport mode trunk",
+                " switchport trunk allowed vlan 10",
+                "interface GigabitEthernet0/2",
+                " switchport mode access",
+                " switchport access vlan 10",
+                "router ospf 1",
+                " router-id 1.1.1.1"
+            ),
+            ip = null,
+            mask = null,
+            gw = null
+        )
+        val pcFixed = PtNetDevice("PC1", "Pc", true, emptyList(), "192.168.10.11", "255.255.255.0", "192.168.10.1")
+        val pcNoIp = PtNetDevice("PC3", "Pc", true, emptyList(), null, null, null, dhcp = false)
+        val net = PtNet(
+            devices = listOf(mls1, mls2, pcFixed, pcNoIp),
+            links = listOf(
+                PtNetLink("MLS1", "GigabitEthernet0/1", "MLS2", "GigabitEthernet0/1"),
+                PtNetLink("MLS1", "GigabitEthernet0/2", "PC1", "FastEthernet0"),
+                PtNetLink("MLS2", "GigabitEthernet0/2", "PC3", "FastEthernet0")
+            )
+        )
+
+        val beforeIssues = PingEngine.diagnose(net, bestEffort = false).map { it.code }.toSet()
+        assertTrue("Expected DUPLICATE_IP in $beforeIssues", "DUPLICATE_IP" in beforeIssues)
+        assertTrue("Expected OSPF_DUPLICATE_RID in $beforeIssues", "OSPF_DUPLICATE_RID" in beforeIssues)
+        assertTrue("Expected NO_IP in $beforeIssues", "NO_IP" in beforeIssues)
+
+        val result = AutoFix.apply(PtCli(net), bestEffort = false)
+        assertTrue("Expected AutoFix changes, got empty", result.changes.isNotEmpty())
+        val afterIssues = PingEngine.diagnose(result.net, bestEffort = false)
+        assertTrue(
+            "Expected 0 remaining issues after AutoFix, got: $afterIssues",
+            afterIssues.isEmpty()
+        )
+        val pc3After = result.net.devices.first { it.name == "PC3" }
+        assertTrue("Expected PC3 to receive 192.168.10.x IP, got ${pc3After.ip}", pc3After.ip?.startsWith("192.168.10.") == true)
+        assertTrue("Expected PC3 gateway on 192.168.10.0/24, got ${pc3After.gw}", pc3After.gw in setOf("192.168.10.1", "192.168.10.254"))
+        assertEquals(true, PingEngine.ping(result.net, "PC1", "PC3", bestEffort = false).ok)
+    }
+
+    @Test
+    fun `pka writer round-trips autofix duplicate ip and no_ip fixes cleanly`() {
+        val rawXml = """
+            <PACKETTRACER5>
+              <VERSION>9.0.0.0810</VERSION>
+              <NETWORK>
+                <DEVICES>
+                  <DEVICE>
+                    <ENGINE>
+                      <NAME>R1</NAME>
+                      <TYPE model="2911" customModel="">Router</TYPE>
+                      <POWER>true</POWER>
+                      <RUNNINGCONFIG>
+                        <LINE>interface GigabitEthernet0/0</LINE>
+                        <LINE> no ip address</LINE>
+                        <LINE>interface GigabitEthernet0/1</LINE>
+                        <LINE> ip address 192.168.1.2 255.255.255.0</LINE>
+                      </RUNNINGCONFIG>
+                      <STARTUPCONFIG>
+                        <LINE>interface GigabitEthernet0/0</LINE>
+                        <LINE> no ip address</LINE>
+                        <LINE>interface GigabitEthernet0/1</LINE>
+                        <LINE> ip address 192.168.1.2 255.255.255.0</LINE>
+                      </STARTUPCONFIG>
+                      <MODULE><SLOT>
+                        <PORT><TYPE>eCopperGigabitEthernet</TYPE><IP/><SUBNET/></PORT>
+                        <PORT><TYPE>eCopperGigabitEthernet</TYPE><IP>192.168.1.2</IP><SUBNET>255.255.255.0</SUBNET></PORT>
+                      </SLOT></MODULE>
+                    </ENGINE>
+                    <WORKSPACE><LOGICAL><X>100</X><Y>100</Y></LOGICAL></WORKSPACE>
+                  </DEVICE>
+                  <DEVICE>
+                    <ENGINE>
+                      <NAME>ASA4</NAME>
+                      <TYPE model="5506-X" customModel="">ASA</TYPE>
+                      <POWER>true</POWER>
+                      <RUNNINGCONFIG>
+                        <LINE>interface GigabitEthernet1/1</LINE>
+                        <LINE> ip address 192.168.1.2 255.255.255.0</LINE>
+                      </RUNNINGCONFIG>
+                      <STARTUPCONFIG>
+                        <LINE>interface GigabitEthernet1/1</LINE>
+                        <LINE> ip address 192.168.1.2 255.255.255.0</LINE>
+                      </STARTUPCONFIG>
+                      <MODULE><SLOT>
+                        <PORT><TYPE>eCopperGigabitEthernet</TYPE><IP>192.168.1.2</IP><SUBNET>255.255.255.0</SUBNET></PORT>
+                      </SLOT></MODULE>
+                    </ENGINE>
+                    <WORKSPACE><LOGICAL><X>200</X><Y>100</Y></LOGICAL></WORKSPACE>
+                  </DEVICE>
+                  <DEVICE>
+                    <ENGINE>
+                      <NAME>PC3</NAME>
+                      <TYPE model="PC-PT" customModel="">Pc</TYPE>
+                      <POWER>true</POWER>
+                      <GATEWAY/>
+                      <MODULE><SLOT>
+                        <PORT><TYPE>eBluetooth</TYPE><IP/><SUBNET/><PORT_GATEWAY/><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT>
+                        <PORT><TYPE>eCopperFastEthernet</TYPE><IP/><SUBNET/><PORT_GATEWAY/><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT>
+                      </SLOT></MODULE>
+                    </ENGINE>
+                    <WORKSPACE><LOGICAL><X>100</X><Y>200</Y></LOGICAL></WORKSPACE>
+                  </DEVICE>
+                </DEVICES>
+                <LINKS>
+                  <LINK><CABLE><FUNCTIONAL>true</FUNCTIONAL><FROM>R1</FROM><PORT>GigabitEthernet0/1</PORT><TO>PC3</TO><PORT>FastEthernet0</PORT><TYPE>eCrossOver</TYPE></CABLE></LINK>
+                  <LINK><CABLE><FUNCTIONAL>true</FUNCTIONAL><FROM>R1</FROM><PORT>GigabitEthernet0/0</PORT><TO>ASA4</TO><PORT>GigabitEthernet1/1</PORT><TYPE>eCrossOver</TYPE></CABLE></LINK>
+                </LINKS>
+              </NETWORK>
+            </PACKETTRACER5>
+        """.trimIndent()
+        val encrypted = PkaWriter.encrypt(rawXml.toByteArray(Charsets.UTF_8))
+        val decoded = PacketTracerCrypto.decodeBytes(encrypted, "lab.pkt")
+        assertTrue(
+            "Initial decode failed: ${(decoded as? PacketTracerDecodeResult.Failure)?.copyableReport()}",
+            decoded is PacketTracerDecodeResult.Success
+        )
+        decoded as PacketTracerDecodeResult.Success
+        val doc = PacketTracerParser.parse("lab.pkt", decoded)
+        val cli = PtCli(PingEngine.toNet(doc))
+        val beforeNet = cli.original
+        assertTrue(PingEngine.diagnose(beforeNet, bestEffort = false).any { it.code == "DUPLICATE_IP" })
+        assertTrue(PingEngine.diagnose(beforeNet, bestEffort = false).any { it.code == "NO_IP" })
+
+        val fixed = AutoFix.apply(cli, bestEffort = false)
+        assertTrue(fixed.changes.isNotEmpty())
+
+        val patchedBytes = PkaWriter.patch(encrypted, beforeNet, fixed.net)
+        val reloaded = PacketTracerCrypto.decodeBytes(patchedBytes, "lab_fixed.pkt")
+        assertTrue(
+            "Patched decode failed: ${(reloaded as? PacketTracerDecodeResult.Failure)?.copyableReport()}",
+            reloaded is PacketTracerDecodeResult.Success
+        )
+        reloaded as PacketTracerDecodeResult.Success
+        val parsedReload = PacketTracerParser.parse("lab_fixed.pkt", reloaded)
+        val reloadNet = PingEngine.toNet(parsedReload)
+        val reloadIssues = PingEngine.diagnose(reloadNet, bestEffort = false)
+        assertTrue("Expected zero issues after reloading patched .pkt, got: $reloadIssues", reloadIssues.isEmpty())
+
+        val r1Reload = parsedReload.devices.first { it.name == "R1" }
+        assertTrue(
+            "R1 Gi0/0 should remain unaddressed rather than overwritten",
+            r1Reload.interfaces.first { it.name == "GigabitEthernet0" || it.name == "GigabitEthernet0/0" }.ipAddress.isNullOrBlank()
+        )
+        val pc3Reload = parsedReload.devices.first { it.name == "PC3" }
+        assertTrue("PC3 Ethernet NIC should now hold a 192.168.1.x IP", pc3Reload.interfaces.any { it.ipAddress?.startsWith("192.168.1.") == true })
+    }
 }

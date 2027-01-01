@@ -63,7 +63,12 @@ internal class DeviceIconSpriteCache {
             else -> 44
         }
         val isPassive = dev.isPassiveCabling()
-        val isWall = isPassive && (dev.category == PtDeviceCategory.WALL_MOUNT || dev.name.startsWith("Wall Mount", ignoreCase = true))
+        val isWall = isPassive && (
+            dev.category == PtDeviceCategory.WALL_MOUNT ||
+                "${dev.rawType} ${dev.model.orEmpty()} ${dev.name}".let {
+                    it.contains("wall mount", ignoreCase = true) || it.contains("wallmount", ignoreCase = true)
+                }
+            )
         val serverAccent = if (!isPassive && dev.category == PtDeviceCategory.SERVER) serverAccentBucket(dev.name) else 0
         val key = Key(dev.category, isPassive, isWall, serverAccent, bucketRadius)
 

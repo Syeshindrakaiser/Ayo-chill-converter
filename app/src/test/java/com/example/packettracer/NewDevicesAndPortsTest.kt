@@ -131,4 +131,28 @@ class NewDevicesAndPortsTest {
         assertEquals("Cell0", doc.abbreviatedPort("Cellular0"))
         assertEquals("Coax0", doc.abbreviatedPort("Coaxial0"))
     }
+
+    @Test
+    fun `avoids false positives and handles camelCase device types`() {
+        val doc = parseDevicesXml(
+            listOf(
+                deviceXml("HomeVoIP0", "IpPhone", "Home-VoIP-PT"),
+                deviceXml("Appliance0", "Appliance", "Appliance-PT"),
+                deviceXml("COServer0", "CentralOfficeServer", "CentralOfficeServer"),
+                deviceXml("PP0", "PatchPanel", "CopperPatchPanel"),
+                deviceXml("WM0", "WallMount", "CopperWallMount"),
+                deviceXml("PDU0", "PowerDistribution", "PowerDistributionDevice")
+            ).joinToString("\n")
+        )
+        val byName = doc.devices.associateBy { it.name }
+        assertEquals(PtDeviceCategory.IP_PHONE, byName.getValue("HomeVoIP0").category)
+        assertFalse(byName.getValue("Appliance0").category == PtDeviceCategory.ACCESS_POINT)
+        assertEquals(PtDeviceCategory.CELL_TOWER, byName.getValue("COServer0").category)
+        assertEquals(PtDeviceCategory.PATCH_PANEL, byName.getValue("PP0").category)
+        assertTrue(byName.getValue("PP0").isPassiveCabling())
+        assertEquals(PtDeviceCategory.WALL_MOUNT, byName.getValue("WM0").category)
+        assertTrue(byName.getValue("WM0").isPassiveCabling())
+        assertEquals(PtDeviceCategory.POWER_PDU, byName.getValue("PDU0").category)
+        assertTrue(byName.getValue("PDU0").isPowerRack())
+    }
 }

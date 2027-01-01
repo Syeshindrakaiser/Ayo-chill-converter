@@ -881,6 +881,10 @@ fun PacketTracerTopologyCanvas(
                                     }
                                     PingToolMode.MULTI_PING -> {
                                         val idx = hit.index
+                                        if (multiPairs.isNotEmpty() || isMultiPlaying) {
+                                            multiPairs = emptyList()
+                                            isMultiPlaying = false
+                                        }
                                         if (latestMultiTarget == MultiTapTarget.SENDER) {
                                             val curS = latestMultiSenders
                                             if (idx in curS) {

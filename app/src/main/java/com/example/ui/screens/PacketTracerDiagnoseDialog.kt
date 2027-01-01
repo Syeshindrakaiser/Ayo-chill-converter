@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -12,7 +15,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,10 +39,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.converter.OutputFileRef
 import com.example.packettracer.AutoFix
 import com.example.packettracer.DiagnoseIssue
 import com.example.packettracer.PingEngine
 import com.example.packettracer.PingEngineResult
+import com.example.packettracer.PkaSave
 import com.example.packettracer.PtCli
 import com.example.packettracer.PtDocument
 
@@ -58,7 +65,9 @@ fun PacketTracerDiagnoseDialog(
     sharedCli: PtCli? = null,
     externalWriteMode: Boolean? = null,
     onToggleWriteMode: ((Boolean) -> Unit)? = null,
-    onNetworkEdited: (() -> Unit)? = null
+    onNetworkEdited: (() -> Unit)? = null,
+    onOpenSavedFile: ((Uri, String) -> Unit)? = null,
+    onShareSavedFile: ((Uri, String, String) -> Unit)? = null
 ) {
     val producedCli by produceState<PtCli?>(initialValue = sharedCli, doc, sharedCli) {
         value = sharedCli ?: withContext(Dispatchers.Default) { PtCli.forDoc(doc) }
@@ -75,6 +84,7 @@ fun PacketTracerDiagnoseDialog(
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var autoFixResult by remember(net) { mutableStateOf<AutoFix.Result?>(null) }
+    var autoFixSaveResult by remember(net) { mutableStateOf<PkaSave.SaveResult?>(null) }
     val activeNet = remember(cli, rev) { cli?.net }
     val fileBadgeLabel = if (doc.isActivity) "PKA" else "PKT"
     val pingPair = remember(doc, pingSourceIndex, pingDestIndex) {
@@ -300,6 +310,19 @@ fun PacketTracerDiagnoseDialog(
                                     AutoFix.apply(currentCli, bestEffort)
                                 }
                                 autoFixResult = applied
+                                autoFixSaveResult = if (applied.changes.isNotEmpty() && doc.sourcePath != null) {
+                                    withContext(Dispatchers.IO) {
+                                        PkaSave.saveWithResult(
+                                            context = context.applicationContext,
+                                            doc = doc,
+                                            before = currentCli.original,
+                                            after = currentCli.net,
+                                            bestEffort = bestEffort
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
                                 autoFixBusy = false
                                 rev++
                                 onNetworkEdited?.invoke()
@@ -318,13 +341,20 @@ fun PacketTracerDiagnoseDialog(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (autoFixBusy) "Fixing..." else "Auto Fix", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            if (autoFixBusy) "Fixing & Saving..." else "Auto Fix",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     if (autoFixResult != null || (cli?.hasEdits() == true)) {
                         OutlinedButton(
                             onClick = {
                                 cli?.reset()
                                 autoFixResult = null
+                                autoFixSaveResult = null
                                 status = ""
                                 rev++
                                 onNetworkEdited?.invoke()
@@ -340,13 +370,16 @@ fun PacketTracerDiagnoseDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Reset", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Reset", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -355,13 +388,15 @@ fun PacketTracerDiagnoseDialog(
                         onClick = { showCli = !showCli },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("pt_diagnose_cli_button")
                     ) {
-                        Text(if (showCli) "Issues" else "CLI")
+                        Text(if (showCli) "Issues" else "CLI", maxLines = 1, softWrap = false)
                     }
                     Text(
                         text = if (writeMode) "Read / Write" else "Read-Only",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (writeMode) Color(0xFF1D4ED8) else Color(0xFF475569)
+                        color = if (writeMode) Color(0xFF1D4ED8) else Color(0xFF475569),
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Switch(
                         checked = writeMode,
@@ -381,7 +416,7 @@ fun PacketTracerDiagnoseDialog(
                             status = "Commands copied"
                         },
                         modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text("Copy") }
+                    ) { Text("Copy", maxLines = 1, softWrap = false) }
                     TextButton(
                         enabled = writeMode && cli != null && net != null && cli.hasEdits(),
                         onClick = {
@@ -390,13 +425,15 @@ fun PacketTracerDiagnoseDialog(
                             status = "Saving..."
                             val changed = currentCli.net
                             scope.launch {
-                                status = withContext(Dispatchers.IO) {
-                                    com.example.packettracer.PkaSave.save(context.applicationContext, doc, origNet, changed, bestEffort)
+                                val res = withContext(Dispatchers.IO) {
+                                    PkaSave.saveWithResult(context.applicationContext, doc, origNet, changed, bestEffort)
                                 }
+                                autoFixSaveResult = res
+                                status = res.message
                             }
                         },
                         modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text("Save") }
+                    ) { Text("Save", maxLines = 1, softWrap = false) }
                 }
                 if (status.isNotEmpty()) Text(status, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp))
 
@@ -478,7 +515,17 @@ fun PacketTracerDiagnoseDialog(
                                     fileExtension = if (doc.isActivity) ".pka" else ".pkt",
                                     hasRemainingIssues = issues.isNotEmpty(),
                                     pingPair = pingPair,
-                                    pingResult = fixedPingResult
+                                    pingResult = fixedPingResult,
+                                    saveResult = autoFixSaveResult,
+                                    onOpenSavedFile = onOpenSavedFile?.let { opener ->
+                                        { ref ->
+                                            onDismiss()
+                                            opener(ref.uri, ref.mimeType)
+                                        }
+                                    },
+                                    onShareSavedFile = onShareSavedFile?.let { sharer ->
+                                        { ref -> sharer(ref.uri, ref.mimeType, ref.fileName) }
+                                    }
                                 )
                             }
                         }
@@ -547,7 +594,10 @@ private fun AutoFixSummaryCard(
     fileExtension: String,
     hasRemainingIssues: Boolean,
     pingPair: Pair<String, String>?,
-    pingResult: PingEngineResult?
+    pingResult: PingEngineResult?,
+    saveResult: PkaSave.SaveResult? = null,
+    onOpenSavedFile: ((OutputFileRef) -> Unit)? = null,
+    onShareSavedFile: ((OutputFileRef) -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier
@@ -572,15 +622,69 @@ private fun AutoFixSummaryCard(
                     "Auto Fix Applied (${changes.size} change${if (changes.size == 1) "" else "s"})",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E3A8A)
+                    color = Color(0xFF1E3A8A),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                SourceBadgePill(source = "MEM", text = "IN-MEMORY")
+                SourceBadgePill(
+                    source = if (saveResult?.success == true) "SAVED" else "MEM",
+                    text = if (saveResult?.success == true) "FILE WRITTEN" else "IN-MEMORY"
+                )
             }
-            Text(
-                "Original $fileExtension file is unchanged. Tap Reset to restore.",
-                fontSize = 11.sp,
-                color = Color(0xFF1E40AF)
-            )
+            if (saveResult != null) {
+                val savedOk = saveResult.success
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (savedOk) Color(0xFFDFF5EC) else Color(0xFFFCE6E6),
+                    border = BorderStroke(1.dp, if (savedOk) Color(0xFF86EFAC) else Color(0xFFFCA5A5)),
+                    modifier = Modifier.fillMaxWidth().testTag("pt_diagnose_saved_file_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            saveResult.message,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (savedOk) Color(0xFF065F46) else Color(0xFF991B1B)
+                        )
+                        saveResult.fileRef?.let { ref ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (onOpenSavedFile != null) {
+                                    FilledTonalButton(
+                                        onClick = { onOpenSavedFile(ref) },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pt_diagnose_open_fixed"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Open Fixed $fileExtension", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                if (onShareSavedFile != null) {
+                                    OutlinedButton(
+                                        onClick = { onShareSavedFile(ref) },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pt_diagnose_share_fixed"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Share", fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    "Original $fileExtension file is unchanged. Tap Reset to restore.",
+                    fontSize = 11.sp,
+                    color = Color(0xFF1E40AF)
+                )
+            }
             if (changes.isEmpty()) {
                 Text(
                     if (hasRemainingIssues) {
@@ -715,27 +819,33 @@ private fun DiagnoseIssueCard(
                         maxLines = 1
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 if (canInspect) {
-                    TextButton(
-                        onClick = onInspect,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) {
-                        Text(
-                            "${issue.device} >",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = accent,
-                            maxLines = 1
-                        )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        TextButton(
+                            onClick = onInspect,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                "${issue.device} >",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 } else if (issue.device.isNotBlank()) {
                     Text(
                         issue.device,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = accent
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }

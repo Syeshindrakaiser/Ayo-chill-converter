@@ -1509,7 +1509,7 @@ class PtCli(val original: PtNet) {
                     if (!isValidSubnetMask(t[2])) return caretError(rawLine, 2, "Bad subnet mask \"${t[2]}\".")
                     val gw = t.getOrNull(3)
                     if (gw != null && !isValidIpv4(gw)) return caretError(rawLine, 3, "Invalid gateway IPv4 address \"$gw\".")
-                    update(d.copy(ip = t[1], mask = t[2], gw = gw ?: d.gw))
+                    update(d.copy(ip = t[1], mask = t[2], gw = gw ?: d.gw, dhcp = false))
                     log.add(Entry(d.name, null, t.joinToString(" ")))
                     "Updated ${d.name}: IP ${t[1]}, Mask ${t[2]}, Gateway ${gw ?: d.gw ?: "none"}."
                 }
@@ -1726,7 +1726,7 @@ class PtCli(val original: PtNet) {
         private const val HOST_HELP = "Host commands: ipconfig | ipconfig /all | ipconfig <IP> <MASK> [GATEWAY] | ping <TARGET> | power on|off"
         private val TYPES = listOf(
             "GigabitEthernet", "FastEthernet", "Serial", "Vlan", "Loopback",
-            "Port-channel", "TenGigabitEthernet", "Ethernet", "Tunnel"
+            "Port-channel", "TenGigabitEthernet", "Ethernet", "Management", "Tunnel"
         )
         private val EXEC_VERBS = listOf("enable", "disable", "exit", "configure", "show", "ping", "write", "copy")
         private val USER_EXEC_VERBS = listOf("enable", "exit", "show", "ping")

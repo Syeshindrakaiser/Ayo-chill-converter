@@ -138,7 +138,7 @@ object PingEngine {
     private val BGP_NET_RE = Regex("^network ([\\d.]+)(?: mask ([\\d.]+))?")
     private val BGP_REDIST_RE = Regex("^redistribute (connected|static|ospf|eigrp|rip)")
     private val DHCP_EXCLUDED_RE = Regex("^ip dhcp excluded-address ([\\d.]+)(?: ([\\d.]+))?")
-    private val PASSIVE_WIRING_RE = Regex("patch panel|wall mount|power distribution", RegexOption.IGNORE_CASE)
+    private val PASSIVE_WIRING_RE = Regex("patch\\s*panel|wall\\s*mount|power\\s*distribution", RegexOption.IGNORE_CASE)
 
     /** Patch panels, wall mounts and power strips: copper pass-through, never an IP endpoint. */
     fun isPassiveWiring(d: PtDevice): Boolean =
@@ -512,6 +512,8 @@ object PingEngine {
         val dhcpExcluded: MutableList<Pair<Long, Long>> = mutableListOf(),
         var isAsa: Boolean = false,
         var inspectIcmp: Boolean = false,
+        val isPassiveWiring: Boolean = false,
+        val hasIpv6: Boolean = false,
         val isWlc: Boolean = false,
         val isLightweightAp: Boolean = false,
         val wlcWlans: List<PtWlcWlan> = emptyList(),
@@ -532,6 +534,8 @@ object PingEngine {
             isWirelessRouter = d.isWirelessRouter,
             isIpPhone = d.isIpPhone,
             isAccessPoint = d.isAccessPoint,
+            isPassiveWiring = d.isPassiveWiring || PASSIVE_WIRING_RE.containsMatchIn(d.name),
+            hasIpv6 = !d.ipv6.isNullOrBlank() || d.config.any { it.trim().startsWith("ipv6 address ", ignoreCase = true) },
             isWlc = d.isWlc,
             isLightweightAp = d.isLightweightAp,
             wlcWlans = d.wlcWlans,
@@ -2178,7 +2182,8 @@ object PingEngine {
             val canLease = dev.dhcp && (
                 dev.type == "Pc" || dev.type == "Server" || dev.isIpPhone || dev.isAccessPoint
             )
-            canLease && !(isIP(dev.ip) && isIP(dev.mask))
+            val hasUsableIp = isIP(dev.ip) && !dev.ip!!.startsWith("169.254.") && isIP(dev.mask)
+            canLease && !hasUsableIp
         }
         if (!needsLease) return net to emptyMap()
         val base = BuiltNet(net, bestEffort = true)
@@ -2196,7 +2201,8 @@ object PingEngine {
             val canLease = dev.dhcp && (
                 dev.type == "Pc" || dev.type == "Server" || dev.isIpPhone || dev.isAccessPoint
             )
-            if (!canLease || (isIP(dev.ip) && isIP(dev.mask))) {
+            val hasUsableIp = isIP(dev.ip) && !dev.ip!!.startsWith("169.254.") && isIP(dev.mask)
+            if (!canLease || hasUsableIp) {
                 return@map dev
             }
             val parsed = base.dev[dev.name] ?: return@map dev
@@ -2565,6 +2571,10 @@ object PingEngine {
             val unsupportedCount = n.dev.values.sumOf { it.odd.size }
             if (shouldCancel()) return emptyList<DiagnoseIssue>() to unsupportedCount
             val l3Devices = n.dev.values.filter { it.type == "Router" || (it.type == "Switch" && it.hasIpRouting) }
+            val connectedDevNames = n.allLinks.flatMap { listOf(it.a, it.b) }.toHashSet()
+            val networkHasAddressing = n.dev.values.any { dev ->
+                isIP(dev.ip) || dev.dhcpPools.isNotEmpty() || dev.ifs.any { iface -> isIP(iface.ip) } || dev.hasIpv6
+            }
             val out = mutableListOf<DiagnoseIssue>()
             val ips = mutableMapOf<String, Pair<String, String>>()
             fun add(code: String, device: String, what: String, how: String, line: String = "") {
@@ -2573,6 +2583,25 @@ object PingEngine {
 
             for (d in n.dev.values) {
                 if (!n.on(d)) add("POWER_OFF", d.name, "Device is off", "Turn it on.")
+                val isEndHost = (d.type == "Pc" || d.type == "Server") &&
+                    !d.isPassiveWiring && !d.isIpPhone && !d.isAccessPoint && !d.isWlc
+                if (networkHasAddressing && n.on(d) && isEndHost && d.name in connectedDevNames) {
+                    if (!d.isDhcpClient && !isIP(d.ip) && !d.hasIpv6) {
+                        add(
+                            "NO_IP",
+                            d.name,
+                            "${d.name} has no IP address or DHCP enabled",
+                            "Assign an IPv4 address and subnet mask (or enable DHCP) in ${d.name} Desktop > IP Configuration."
+                        )
+                    } else if (d.ip?.startsWith("169.254.") == true) {
+                        add(
+                            "NO_IP",
+                            d.name,
+                            "${d.name} has only a 169.254 self-assigned APIPA address",
+                            "Verify DHCP server/relay or assign a static IP in ${d.name} Desktop > IP Configuration."
+                        )
+                    }
+                }
                 val ipIfs = if (isIP(d.ip) && d.ifs.none { it.ip == d.ip }) {
                     d.ifs + ParsedIf(name = "NIC", ip = d.ip)
                 } else {
@@ -2821,6 +2850,53 @@ object PingEngine {
 
     private val diagnoseCache = object : LinkedHashMap<DiagKey, Pair<List<DiagnoseIssue>, Int>>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DiagKey, Pair<List<DiagnoseIssue>, Int>>?): Boolean = size > 4
+    }
+
+    /**
+     * Deterministically suggests `(ip, mask, gateway)` for an unaddressed or APIPA end-host when its
+     * L2 broadcast domain reaches a single unambiguous router/L3-switch gateway subnet.
+     */
+    fun suggestHostIpConfig(net: PtNet, hostName: String): Triple<String, String, String>? = try {
+        val base = BuiltNet(net, bestEffort = true)
+        val parsed = base.dev[hostName] ?: return null
+        if (parsed.isPassiveWiring || parsed.isIpPhone || parsed.isAccessPoint || parsed.isWlc) return null
+        val segHits = base.segment(hostName, null, null)
+        val l3Hits = segHits.filter {
+            (it.d.type == "Router" || (it.d.type == "Switch" && it.d.hasIpRouting)) &&
+                isIP(it.ifc.ip) && isIP(it.ifc.mask)
+        }
+        if (l3Hits.isEmpty()) return null
+        val subnets = l3Hits.map {
+            (num(it.ifc.ip!!) and num(it.ifc.mask!!)) to num(it.ifc.mask!!)
+        }.distinct()
+        if (subnets.size != 1) return null
+        val gwHit = l3Hits.firstOrNull { isIP(parsed.gw) && it.ifc.matchesIp(parsed.gw) } ?: l3Hits.first()
+        val gwIp = gwHit.ifc.virtualIps.firstOrNull() ?: gwHit.ifc.ip!!
+        val mask = gwHit.ifc.mask!!
+        val maskNum = num(mask)
+        val netNum = num(gwIp) and maskNum
+        val bcastNum = netNum or (maskNum.inv() and 0xFFFF_FFFFL)
+        val usedIps = mutableSetOf<String>()
+        for (d in base.dev.values) {
+            if (isIP(d.ip)) usedIps.add(d.ip!!)
+            if (isIP(d.gw)) usedIps.add(d.gw!!)
+            for (ifc in d.ifs) {
+                if (isIP(ifc.ip)) usedIps.add(ifc.ip!!)
+                usedIps.addAll(ifc.virtualIps)
+            }
+        }
+        var cur = netNum + 2L
+        var guard = 0
+        while (cur < bcastNum && guard++ < 2048) {
+            val candidate = str(cur)
+            if (candidate != gwIp && candidate !in usedIps) {
+                return Triple(candidate, mask, gwIp)
+            }
+            cur++
+        }
+        null
+    } catch (_: Throwable) {
+        null
     }
 
     /** Clears cached PingSessions / diagnose results (called automatically on eviction or new edits). */

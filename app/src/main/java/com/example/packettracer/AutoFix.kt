@@ -46,6 +46,57 @@ object AutoFix {
             for (issue in PingEngine.diagnose(cli.net, bestEffort)) {
                 val d = cli.net.devices.firstOrNull { it.name == issue.device } ?: continue
                 when (issue.code) {
+                    "DUPLICATE_IP" -> {
+                        val dup = issue.what.substringBefore(' ').trim()
+                        val used = collectUsedIps(cli.net)
+                        val sameDeviceConflict = issue.what.contains("is also on ${d.name} (")
+                        val ifaceMatches = cli.blocks(d, "interface ").mapNotNull { (header, body) ->
+                            val a = body.map { it.trim().split(Regex("\\s+")) }
+                                .firstOrNull { it.size >= 4 && it[0] == "ip" && it[1] == "address" && it[2] == dup }
+                            if (a != null) header to a[3] else null
+                        }
+                        if (ifaceMatches.isNotEmpty()) {
+                            // If two interfaces on the same device collide, update the second one so the primary gateway IP stays intact.
+                            val (header, maskStr) = if (sameDeviceConflict && ifaceMatches.size > 1) ifaceMatches.last() else ifaceMatches.first()
+                            val free = findFreeIpInSubnet(dup, maskStr, used)
+                            if (free != null) {
+                                fix(d.name, header, "ip address $free $maskStr")
+                            }
+                        } else if ((d.type == "Pc" || d.type == "Server") && d.ip == dup && !d.mask.isNullOrBlank()) {
+                            val free = findFreeIpInSubnet(dup, d.mask, used)
+                            if (free != null) {
+                                val cmd = listOfNotNull("ipconfig", free, d.mask, d.gw).joinToString(" ")
+                                fix(d.name, cmd)
+                            }
+                        }
+                        continue
+                    }
+                    "OSPF_DUPLICATE_RID" -> {
+                        val routerBlock = cli.blocks(d, "router ospf").firstOrNull()
+                        if (routerBlock != null) {
+                            val used = collectUsedIps(cli.net).toMutableSet()
+                            cli.net.devices.forEach { dev ->
+                                cli.blocks(dev, "router ospf").forEach { (_, body) ->
+                                    body.firstOrNull { it.startsWith("router-id ") }
+                                        ?.substringAfter("router-id ")?.trim()?.let { used.add(it) }
+                                }
+                            }
+                            val candidate = (1..254).map { "10.255.255.$it" }.firstOrNull { it !in used }
+                            if (candidate != null) {
+                                fix(d.name, routerBlock.first, "router-id $candidate")
+                            }
+                        }
+                        continue
+                    }
+                    "NO_IP" -> {
+                        if (d.type == "Pc" || d.type == "Server") {
+                            val suggested = PingEngine.suggestHostIpConfig(cli.net, d.name)
+                            if (suggested != null) {
+                                fix(d.name, "ipconfig ${suggested.first} ${suggested.second} ${suggested.third}")
+                            }
+                        }
+                        continue
+                    }
                     "TRUNK_MISMATCH" -> {
                         val port = issue.line.substringAfter("interface ", "").substringBefore(" /").trim()
                         if (port.isNotEmpty()) fix(d.name, "interface $port", "switchport mode trunk")
@@ -124,5 +175,40 @@ object AutoFix {
             if (cli.net == start) break
         }
         return Result(cli.net, changes)
+    }
+
+    private fun collectUsedIps(net: PtNet): Set<String> = buildSet {
+        for (dev in net.devices) {
+            dev.ip?.takeIf { it.isNotBlank() }?.let(::add)
+            dev.gw?.takeIf { it.isNotBlank() }?.let(::add)
+            for (raw in dev.config) {
+                val parts = raw.trim().split(Regex("\\s+"))
+                if (parts.size >= 3 && parts[0] == "ip" && parts[1] == "address") {
+                    add(parts[2])
+                } else if (parts.size >= 4 && parts[0] == "standby" && parts[2] == "ip") {
+                    add(parts[3])
+                }
+            }
+        }
+    }
+
+    private fun findFreeIpInSubnet(ipStr: String, maskStr: String, used: Set<String>): String? {
+        val mask = num(maskStr) and 0xFFFFFFFFL
+        val base = (num(ipStr) and mask) and 0xFFFFFFFFL
+        val top = (base or (mask xor 0xFFFFFFFFL)) and 0xFFFFFFFFL
+        if (top <= base + 1L) return null
+        val highStart = top - 1L
+        val highEnd = maxOf(base + 1L, highStart - 2048L)
+        for (addr in highStart downTo highEnd) {
+            val s = dotted(addr)
+            if (s !in used) return s
+        }
+        val lowStart = base + 1L
+        val lowEnd = minOf(top - 1L, lowStart + 2048L)
+        for (addr in lowStart..lowEnd) {
+            val s = dotted(addr)
+            if (s !in used) return s
+        }
+        return null
     }
 }

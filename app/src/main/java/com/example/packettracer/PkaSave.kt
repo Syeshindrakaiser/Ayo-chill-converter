@@ -1,13 +1,27 @@
 package com.example.packettracer
 
 import android.content.Context
+import com.example.converter.OutputFileRef
 import com.example.converter.OutputStorage
 import com.example.data.SettingsStore
 import java.io.File
 
 object PkaSave {
+    data class SaveResult(
+        val success: Boolean,
+        val message: String,
+        val fileRef: OutputFileRef? = null,
+        val remainingIssues: Int = -1
+    )
+
     /** Writes a new copy, then reloads it from bytes and checks it again. The original is kept. */
-    fun save(context: Context, doc: PtDocument, before: PtNet, after: PtNet, bestEffort: Boolean): String = try {
+    fun saveWithResult(
+        context: Context,
+        doc: PtDocument,
+        before: PtNet,
+        after: PtNet,
+        bestEffort: Boolean
+    ): SaveResult = try {
         val source = File(requireNotNull(doc.sourcePath) { "Reopen the file first" })
         val bytes = PkaWriter.patch(source.readBytes(), before, after)
         val reloaded = PacketTracerCrypto.decodeBytes(bytes, doc.fileName, context.cacheDir)
@@ -16,14 +30,29 @@ object PkaSave {
         parsedReload.sanitizedXmlFilePath?.let { path -> runCatching { File(path).delete() } }
         val net = PingEngine.toNet(parsedReload)
         val left = PingEngine.diagnose(net, bestEffort).size
+        val ext = doc.fileName.substringAfterLast('.', if (doc.isActivity) "pka" else "pkt")
+            .ifBlank { if (doc.isActivity) "pka" else "pkt" }
+        val stem = doc.fileName.substringBeforeLast('.').ifBlank { "topology" } + "_fixed"
         val ref = OutputStorage(context).writeUniqueFile(
-            stem = doc.fileName.substringBeforeLast('.') + "_fixed",
-            ext = doc.fileName.substringAfterLast('.', "pka"),
+            stem = stem,
+            ext = ext,
             mimeType = "application/octet-stream",
             customTreeUri = SettingsStore(context).options.value.customTreeUri
         ) { it.write(bytes) }
-        "Saved ${ref.fileName}. Reloaded: $left issue(s) left."
+        SaveResult(
+            success = true,
+            message = "Saved ${ref.fileName}. Reloaded: $left issue(s) left.",
+            fileRef = ref,
+            remainingIssues = left
+        )
     } catch (e: Throwable) {
-        "Save failed: ${e.message}"
+        SaveResult(
+            success = false,
+            message = "Save failed: ${e.message}"
+        )
     }
+
+    /** Writes a new copy, then reloads it from bytes and checks it again. The original is kept. */
+    fun save(context: Context, doc: PtDocument, before: PtNet, after: PtNet, bestEffort: Boolean): String =
+        saveWithResult(context, doc, before, after, bestEffort).message
 }

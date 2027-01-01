@@ -745,6 +745,8 @@ fun PacketTracerViewerDialog(
                                 selectedDeviceName = it.name
                             }
                         },
+                        onOpenSavedFile = onOpenExportedFile,
+                        onShareSavedFile = onShareExportedFile,
                         onDismiss = { showDiagnoseDialog = false }
                     )
                 }

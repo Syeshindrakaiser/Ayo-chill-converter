@@ -28,16 +28,20 @@ internal fun deviceIconRadius(scale: Float, denseMap: Boolean = false): Float =
 
 private fun PtDevice.isWallMountNode(): Boolean =
     category == PtDeviceCategory.WALL_MOUNT ||
-        "${rawType} ${model.orEmpty()} $name".contains("wall mount", ignoreCase = true)
+        "${rawType} ${model.orEmpty()} $name".let {
+            it.contains("wall mount", ignoreCase = true) || it.contains("wallmount", ignoreCase = true)
+        }
 
 private fun PtDevice.isPowerStripNode(): Boolean =
     category == PtDeviceCategory.POWER_PDU ||
-        "${rawType} ${model.orEmpty()}".contains("power distribution", ignoreCase = true)
+        "${rawType} ${model.orEmpty()}".let {
+            it.contains("power distribution", ignoreCase = true) || it.contains("powerdistribution", ignoreCase = true)
+        }
 
-/** Effective screen-space radius for a specific device (passive cabling nodes draw smaller so they recede visually). */
+/** Effective screen-space radius for a specific device (passive cabling nodes draw slightly smaller so they recede without vanishing under cable bundles). */
 internal fun deviceEffectiveRadius(dev: PtDevice, scale: Float, denseMap: Boolean = false): Float {
     val base = deviceIconRadius(scale, denseMap)
-    return if (PingEngine.isPassiveWiring(dev)) base * 0.62f else base
+    return if (PingEngine.isPassiveWiring(dev)) base * 0.78f else base
 }
 
 /** Approximate screen-space half-width/height of a drawn device icon for safe label placement. */
@@ -754,33 +758,33 @@ private fun DrawScope.drawGenericCiscoIcon(c: Offset, r: Float, alpha: Float) {
     drawCircle(Color.White.copy(alpha = alpha), radius = r * 0.28f, center = c)
 }
 
-/** Compact, muted jack-strip glyph for passive Patch Panels & Wall Mounts so they never overwhelm active gear. */
+/** Compact, crisp jack-strip glyph for passive Patch Panels so cable junctions stay recognizable. */
 private fun DrawScope.drawPassiveCablingIcon(c: Offset, r: Float, alpha: Float) {
-    val w = r * 1.56f
-    val h = r * 0.92f
+    val w = r * 1.66f
+    val h = r * 0.98f
     val tl = Offset(c.x - w / 2f, c.y - h / 2f)
     drawRoundRect(
-        color = Color(0xFFCBD5E1).copy(alpha = alpha * 0.9f),
+        color = Color(0xFFE2E8F0).copy(alpha = alpha * 0.96f),
         topLeft = tl,
         size = Size(w, h),
         cornerRadius = CornerRadius(r * 0.18f, r * 0.18f)
     )
     drawRoundRect(
-        color = Color(0xFF64748B).copy(alpha = alpha * 0.85f),
+        color = Color(0xFF334155).copy(alpha = alpha * 0.92f),
         topLeft = tl,
         size = Size(w, h),
         cornerRadius = CornerRadius(r * 0.18f, r * 0.18f),
-        style = Stroke(width = maxOf(0.9f, r * 0.06f))
+        style = Stroke(width = maxOf(1.2f, r * 0.08f))
     )
     val portCount = 4
     val gap = w * 0.07f
     val portW = (w - gap * (portCount + 1)) / portCount
-    val portH = h * 0.42f
+    val portH = h * 0.44f
     val portY = c.y - portH / 2f
     for (i in 0 until portCount) {
         val px = tl.x + gap + i * (portW + gap)
         drawRoundRect(
-            color = Color(0xFF475569).copy(alpha = alpha * 0.85f),
+            color = Color(0xFF1E293B).copy(alpha = alpha * 0.9f),
             topLeft = Offset(px, portY),
             size = Size(portW, portH),
             cornerRadius = CornerRadius(1.2f, 1.2f)
@@ -790,17 +794,17 @@ private fun DrawScope.drawPassiveCablingIcon(c: Offset, r: Float, alpha: Float) 
 
 /** Compact wall-plate dual-jack icon for Wall Mount outlets. */
 private fun DrawScope.drawWallMountIcon(c: Offset, r: Float, alpha: Float) {
-    val w = r * 1.26f
-    val h = r * 1.18f
+    val w = r * 1.34f
+    val h = r * 1.24f
     val tl = Offset(c.x - w / 2f, c.y - h / 2f)
-    drawRoundRect(Color(0xFFE2E8F0).copy(alpha = alpha * 0.94f), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f))
-    drawRoundRect(Color(0xFF64748B).copy(alpha = alpha * 0.85f), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f), style = Stroke(width = maxOf(0.9f, r * 0.06f)))
+    drawRoundRect(Color(0xFFF1F5F9).copy(alpha = alpha * 0.96f), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f))
+    drawRoundRect(Color(0xFF334155).copy(alpha = alpha * 0.92f), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f), style = Stroke(width = maxOf(1.2f, r * 0.08f)))
     val jackW = w * 0.24f
     val jackH = h * 0.34f
-    drawRoundRect(Color(0xFF334155).copy(alpha = alpha * 0.85f), Offset(c.x - jackW - w * 0.06f, c.y - jackH / 2f), Size(jackW, jackH), CornerRadius(1.4f, 1.4f))
-    drawRoundRect(Color(0xFF334155).copy(alpha = alpha * 0.85f), Offset(c.x + w * 0.06f, c.y - jackH / 2f), Size(jackW, jackH), CornerRadius(1.4f, 1.4f))
-    drawCircle(Color(0xFF64748B).copy(alpha = alpha * 0.7f), radius = maxOf(0.9f, r * 0.05f), center = Offset(c.x, tl.y + h * 0.16f))
-    drawCircle(Color(0xFF64748B).copy(alpha = alpha * 0.7f), radius = maxOf(0.9f, r * 0.05f), center = Offset(c.x, tl.y + h * 0.84f))
+    drawRoundRect(Color(0xFF1E293B).copy(alpha = alpha * 0.9f), Offset(c.x - jackW - w * 0.06f, c.y - jackH / 2f), Size(jackW, jackH), CornerRadius(1.4f, 1.4f))
+    drawRoundRect(Color(0xFF1E293B).copy(alpha = alpha * 0.9f), Offset(c.x + w * 0.06f, c.y - jackH / 2f), Size(jackW, jackH), CornerRadius(1.4f, 1.4f))
+    drawCircle(Color(0xFF475569).copy(alpha = alpha * 0.8f), radius = maxOf(1.0f, r * 0.055f), center = Offset(c.x, tl.y + h * 0.16f))
+    drawCircle(Color(0xFF475569).copy(alpha = alpha * 0.8f), radius = maxOf(1.0f, r * 0.055f), center = Offset(c.x, tl.y + h * 0.84f))
 }
 
 /** Rack-mounted Power Distribution Unit (PDU) bar with outlets & power LED. */

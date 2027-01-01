@@ -1263,6 +1263,7 @@ object PacketTracerParser {
                                 ipAddress = edited.ip,
                                 subnetMask = edited.mask,
                                 gateway = edited.gw,
+                                dhcpEnabled = edited.dhcp,
                                 adminUp = edited.power
                             )
                         } else iface
@@ -1889,37 +1890,48 @@ object PacketTracerParser {
         val t = rawType.lowercase()
         val m = model.orEmpty().lowercase()
         return when {
-            t.contains("power distribution") || m.contains("power distribution") || t == "pdu" -> PtDeviceCategory.POWER_PDU
-            t.contains("patch panel") || m.contains("patch panel") -> PtDeviceCategory.PATCH_PANEL
-            t.contains("wall mount") || m.contains("wall mount") -> PtDeviceCategory.WALL_MOUNT
+            t.contains("power distribution") || t.contains("powerdistribution") ||
+                m.contains("power distribution") || m.contains("powerdistribution") || t == "pdu" -> PtDeviceCategory.POWER_PDU
+            t.contains("patch panel") || t.contains("patchpanel") ||
+                m.contains("patch panel") || m.contains("patchpanel") -> PtDeviceCategory.PATCH_PANEL
+            t.contains("wall mount") || t.contains("wallmount") ||
+                m.contains("wall mount") || m.contains("wallmount") -> PtDeviceCategory.WALL_MOUNT
             m.contains("3560") || m.contains("3650") || t.contains("multilayer") -> PtDeviceCategory.MULTILAYER_SWITCH
+            t.contains("firewall") || t.contains("asa") || m.contains("asa") || t.contains("firepower") ||
+                t.contains("ftd") || m.contains("ftd") || m.contains("pix") ||
+                m.contains("5506") || m.contains("5505") || m.contains("5510") || m.contains("5525") ||
+                m.contains("5540") || m.contains("5555") -> PtDeviceCategory.FIREWALL
             t.contains("tablet") || m.contains("tablet") -> PtDeviceCategory.TABLET
             t.contains("smartphone") || t.contains("pda") || m.contains("smartphone") || m.contains("pda") -> PtDeviceCategory.SMARTPHONE
-            t.contains("home gateway") || m.contains("dlc100") || t.contains("network controller") ||
-                t.contains("sdn controller") || m.contains("dnac") || t.contains("meraki server") -> PtDeviceCategory.CONTROLLER
-            (t.contains("wireless") && t.contains("router")) || t.contains("home router") || m.contains("wrt") || m.contains("home") -> PtDeviceCategory.WIRELESS_ROUTER
+            t.contains("home gateway") || t.contains("homegateway") || m.contains("dlc100") ||
+                t.contains("network controller") || t.contains("networkcontroller") ||
+                t.contains("sdn controller") || t.contains("sdncontroller") ||
+                m.contains("dnac") || t.contains("meraki server") -> PtDeviceCategory.CONTROLLER
+            (t.contains("wireless") && t.contains("router")) || t.contains("home router") ||
+                t.contains("homerouter") || m.contains("wrt") ||
+                m.contains("homerouter") || m.contains("home router") || m.contains("home-router") -> PtDeviceCategory.WIRELESS_ROUTER
             m.contains("wlc") || t.contains("wlc") || (t.contains("wireless") && t.contains("controller")) ||
                 m.contains("3504") || m.contains("2504") || m.contains("5508") || m.contains("5520") || m.contains("9800") -> PtDeviceCategory.WLC
             t.contains("laptop") || m.contains("laptop") -> PtDeviceCategory.LAPTOP
             t.contains("accesspoint") || t.contains("access point") || m == "ap-pt" || m.startsWith("ap-") ||
                 m.contains("3702") || m == "lap" || m.startsWith("lap-") || m.contains("air-lap") ||
-                m.contains("lwap") || t.startsWith("ap") -> PtDeviceCategory.ACCESS_POINT
-            t.contains("cell tower") || t.contains("central office") -> PtDeviceCategory.CELL_TOWER
-            t.contains("media converter") || t.contains("coaxial splitter") || t.contains("splitter") || m.contains("media converter") -> PtDeviceCategory.MEDIA_CONVERTER
+                m.contains("lwap") || t == "ap" || t.startsWith("ap-") || t.startsWith("ap ") || t.startsWith("ap_") -> PtDeviceCategory.ACCESS_POINT
+            t.contains("cell tower") || t.contains("celltower") ||
+                t.contains("central office") || t.contains("centralofficeserver") -> PtDeviceCategory.CELL_TOWER
+            t.contains("media converter") || t.contains("mediaconverter") ||
+                t.contains("coaxial splitter") || t.contains("coaxialsplitter") ||
+                t.contains("splitter") || m.contains("media converter") -> PtDeviceCategory.MEDIA_CONVERTER
             t.contains("modem") || m.contains("modem") -> PtDeviceCategory.MODEM
+            t.contains("phone") || m.contains("phone") || t.contains("voip") || m.contains("voip") ||
+                m.contains("7960") || m.contains("8861") || m.contains("ipcommunicator") -> PtDeviceCategory.IP_PHONE
             t.contains("router") -> PtDeviceCategory.ROUTER
             t.contains("switch") || t.contains("bridge") -> PtDeviceCategory.SWITCH
             t.contains("server") -> PtDeviceCategory.SERVER
-            t == "pc" || m.startsWith("pc") || t.contains("wireless end device") -> PtDeviceCategory.PC
-            t.contains("firewall") || t.contains("asa") || m.contains("asa") || t.contains("firepower") ||
-                t.contains("ftd") || m.contains("ftd") || m.contains("pix") ||
-                m.contains("5506") || m.contains("5505") || m.contains("5510") || m.contains("5525") ||
-                m.contains("5540") || m.contains("5555") -> PtDeviceCategory.FIREWALL
+            t == "pc" || m.startsWith("pc") || t.contains("wireless end device") || t.contains("wirelessenddevice") -> PtDeviceCategory.PC
             t.contains("cloud") || t.contains("wan") -> PtDeviceCategory.CLOUD
             t.contains("hub") || t.contains("repeater") -> PtDeviceCategory.HUB
             t.contains("printer") -> PtDeviceCategory.PRINTER
-            t.contains("phone") -> PtDeviceCategory.IP_PHONE
-            t == "tv" || t.contains("smart tv") || m.startsWith("tv") -> PtDeviceCategory.TV
+            t == "tv" || t.contains("smart tv") || t.contains("smarttv") || m.startsWith("tv") -> PtDeviceCategory.TV
             t.contains("webcam") || t.contains("camera") || m.contains("webcam") || m.contains("camera") -> PtDeviceCategory.CAMERA
             t.contains("iot") || m.contains("mcu-pt") || m.contains("sbc-pt") || m.contains("iot") ||
                 t.contains("sensor") || t.contains("thermostat") || t.contains("actuator") ||

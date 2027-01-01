@@ -119,15 +119,20 @@ data class PtDevice(
     fun isPowerRack(): Boolean =
         category == PtDeviceCategory.POWER_PDU ||
             rawType.contains("Power Distribution", ignoreCase = true) ||
+            rawType.contains("PowerDistribution", ignoreCase = true) ||
             name.startsWith("Power Distribution", ignoreCase = true)
 
     fun isPassiveCabling(): Boolean =
         category == PtDeviceCategory.PATCH_PANEL ||
             category == PtDeviceCategory.WALL_MOUNT ||
             rawType.contains("patch panel", ignoreCase = true) ||
+            rawType.contains("patchpanel", ignoreCase = true) ||
             rawType.contains("wall mount", ignoreCase = true) ||
+            rawType.contains("wallmount", ignoreCase = true) ||
             model.orEmpty().contains("patch panel", ignoreCase = true) ||
+            model.orEmpty().contains("patchpanel", ignoreCase = true) ||
             model.orEmpty().contains("wall mount", ignoreCase = true) ||
+            model.orEmpty().contains("wallmount", ignoreCase = true) ||
             name.startsWith("Patch Panel", ignoreCase = true) ||
             name.startsWith("Wall Mount", ignoreCase = true)
 }

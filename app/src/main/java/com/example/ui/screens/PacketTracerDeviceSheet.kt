@@ -90,7 +90,7 @@ fun PacketTracerDeviceSheet(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x1E0F172A))
+            .background(Color(0x450F172A))
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
