@@ -1,0 +1,624 @@
+TASKS FOR GEMINI: my Android app "Ayo Converter" (Kotlin), Packet Tracer viewer.
+
+Another assistant wrote the fix below but could NOT compile or run the Kotlin. You do that.
+Do PART 1 first and get a clean build. Then do PART 2, one task at a time, building after each.
+If you cannot build or run something, say so. Do not claim it works.
+
+=== PART 1: APPLY THE FIX ===
+- If PingEngine.kt already contains "fun isPassiveWiring", skip to step 3.
+1. Apply the DIFF at the bottom to its 4 files. "+" = add, "-" = remove, other lines show where. Leave the +/- markers out of the code.
+2. Change nothing else in this step and do not rewrite whole files. If you cannot find where a change goes, tell me.
+3. Build and run the unit tests (testDebugUnitTest). Fix errors with the smallest change.
+4. Check these pings succeed: School_Network.pkt PC1 to PC6; dhcpv4-cisco-ios.pka PC1 to www.cisco.com; Abdelrahman-Enterprise-Network.pkt DHCP-Server to RC-STU-PC2.
+
+=== PART 2: WHAT IS STILL MISSING (in this order) ===
+A. Unit tests for: ping through wall mount + patch panel; ping across eBGP; router port with "ip address dhcp"; wireless client joins the nearest AP with its SSID.
+B. Duplicate gateway: when a ping fails and the gateway IP is configured on two or more devices, say so in the result and name them.
+C. Icons: in PacketTracerDeviceIcons.kt, give patch panels and wall mounts their own icons (use PingEngine.isPassiveWiring).
+D. ASA firewall: read "nameif", "security-level", "route <nameif> <net> <mask> <gateway>", ASA access-list and access-group. Block lower-to-higher security traffic unless permitted. ASA does not inspect ICMP by default, so echo replies need "inspect icmp" or an ACL. Handle its "service-policy" line, which currently gives UNSUPPORTED.
+E. Wireless LAN controller: WLANs are in the XML at ENGINE/CAPWAP_AC/WLANS/WLAN_CONFIG (SSID, VLAN). Put lightweight-AP clients in that VLAN. VLAN 0 means keep the current behaviour. A controller with no WLAN configured should not give clients an address.
+F. IPv6 ping: "ipv6 unicast-routing", "ipv6 address" (including eui-64), "ipv6 route" (including floating routes), and host settings under PORT in tags starting IPV6_. Keep IPv4 behaviour unchanged.
+
+=== DIFF (for PART 1) ===
+diff --git a/app/src/main/java/com/example/packettracer/ConnectivityEstimator.kt b/app/src/main/java/com/example/packettracer/ConnectivityEstimator.kt
+index 96a7d42..683bec4 100644
+--- a/app/src/main/java/com/example/packettracer/ConnectivityEstimator.kt
++++ b/app/src/main/java/com/example/packettracer/ConnectivityEstimator.kt
+@@ -363,13 +363,13 @@ object ConnectivityEstimator {
+                 val isL2 = d.category in setOf(
+                     PtDeviceCategory.SWITCH,
+                     PtDeviceCategory.MULTILAYER_SWITCH,
+                     PtDeviceCategory.HUB,
+                     PtDeviceCategory.ACCESS_POINT,
+                     PtDeviceCategory.IP_PHONE
+-                )
++                ) || PingEngine.isPassiveWiring(d)
+                 if (next == goal || isL2) {
+                     queue.add(p + next)
+                 }
+             }
+         }
+         return null
+diff --git a/app/src/main/java/com/example/packettracer/PacketTracerParser.kt b/app/src/main/java/com/example/packettracer/PacketTracerParser.kt
+index 47a1d77..d10becf 100644
+--- a/app/src/main/java/com/example/packettracer/PacketTracerParser.kt
++++ b/app/src/main/java/com/example/packettracer/PacketTracerParser.kt
+@@ -1682,15 +1682,20 @@ object PacketTracerParser {
+                 d.category == PtDeviceCategory.TABLET ||
+                 d.category == PtDeviceCategory.SMARTPHONE ||
+                 d.rawType.contains("wireless", ignoreCase = true)
+             if (!isWirelessClient) continue
+ 
+             val targetHub = if (hint != null && hint.ssids.isNotEmpty()) {
+-                hubs.firstOrNull { hub ->
++                // Several access points can share one SSID: join the nearest of them
++                hubs.filter { hub ->
+                     val hubSsids = hints.getOrNull(hub.index)?.ssids.orEmpty()
+                     hubSsids.any { hs -> hint.ssids.any { cs -> cs.equals(hs, ignoreCase = true) } }
++                }.minByOrNull { hub ->
++                    val dx = hub.x - d.x
++                    val dy = hub.y - d.y
++                    dx * dx + dy * dy
+                 }
+             } else {
+                 null
+             } ?: hubs.minByOrNull { hub ->
+                 val dx = hub.x - d.x
+                 val dy = hub.y - d.y
+@@ -1728,13 +1733,13 @@ object PacketTracerParser {
+                 m.contains("lwap") || t.startsWith("ap") -> PtDeviceCategory.ACCESS_POINT
+             t.contains("modem") || m.contains("modem") -> PtDeviceCategory.MODEM
+             t.contains("router") -> PtDeviceCategory.ROUTER
+             t.contains("switch") || t.contains("bridge") -> PtDeviceCategory.SWITCH
+             t.contains("server") -> PtDeviceCategory.SERVER
+             t == "pc" || m.startsWith("pc") || t.contains("wireless end device") -> PtDeviceCategory.PC
+-            t.contains("firewall") || m.contains("asa") -> PtDeviceCategory.FIREWALL
++            t.contains("firewall") || t == "asa" || m.contains("asa") -> PtDeviceCategory.FIREWALL
+             t.contains("cloud") || t.contains("wan") -> PtDeviceCategory.CLOUD
+             t.contains("hub") || t.contains("repeater") -> PtDeviceCategory.HUB
+             t.contains("printer") -> PtDeviceCategory.PRINTER
+             t.contains("phone") -> PtDeviceCategory.IP_PHONE
+             else -> PtDeviceCategory.OTHER
+         }
+diff --git a/app/src/main/java/com/example/packettracer/PingEngine.kt b/app/src/main/java/com/example/packettracer/PingEngine.kt
+index 4feb4c8..b3b7be4 100644
+--- a/app/src/main/java/com/example/packettracer/PingEngine.kt
++++ b/app/src/main/java/com/example/packettracer/PingEngine.kt
+@@ -14,13 +14,14 @@ data class PtNetDevice(
+     val mask: String?,
+     val gw: String?,
+     val dhcp: Boolean = false,
+     val passThroughL2: Boolean = false,
+     val isWirelessRouter: Boolean = false,
+     val isIpPhone: Boolean = false,
+-    val isAccessPoint: Boolean = false
++    val isAccessPoint: Boolean = false,
++    val isPassiveWiring: Boolean = false
+ )
+ 
+ data class PtNetLink(
+     val a: String,
+     val aPort: String,
+     val b: String,
+@@ -65,13 +66,12 @@ data class DiagnoseIssue(
+  * limits (e.g., skipping unsimulated lines like `ip routing` or `port-security`
+  * and warning transparently instead of halting).
+  */
+ object PingEngine {
+ 
+     private val UNSUPPORTED = listOf(
+-        Regex("^router bgp"),
+         Regex("^ip policy "),
+         Regex("^service-policy"),
+         Regex("^ip vrf"),
+         Regex("^zone-member")
+     )
+ 
+@@ -102,22 +102,72 @@ object PingEngine {
+     private val BW_RE = Regex("^bandwidth (\\d+)")
+     private val NET_RE = Regex("^network ([\\d.]+)(?: ([\\d.]+))?(?: area (\\S+))?")
+     private val NO_PASSIVE_RE = Regex("^no passive-interface (\\S+)")
+     private val PASSIVE_RE = Regex("^passive-interface (\\S+)")
+     private val ACL_PORT_OP_RE = Regex("^(eq|gt|lt|range)$")
+ 
+-    private val REDIST_RE = Regex("^redistribute (static|connected|ospf|eigrp|rip)(?:\\s+\\d+)?", RegexOption.IGNORE_CASE)
++    private val REDIST_RE = Regex("^redistribute (static|connected|ospf|eigrp|rip|bgp)(?:\\s+\\d+)?", RegexOption.IGNORE_CASE)
+     private val CRYPTO_MAP_RE = Regex("^crypto map (\\S+)", RegexOption.IGNORE_CASE)
+     private val HSRP_VIP_RE = Regex("^(?:standby|vrrp|glbp)(?:\\s+\\d+)?\\s+ip\\s+([\\d.]+)", RegexOption.IGNORE_CASE)
+     private val CHANNEL_GRP_RE = Regex("^channel-group\\s+(\\d+)", RegexOption.IGNORE_CASE)
+     private val IF_OSPF_AREA_RE = Regex("^ip\\s+ospf\\s+(\\d+)\\s+area\\s+(\\S+)", RegexOption.IGNORE_CASE)
+     private val DHCP_POOL_RE = Regex("^ip\\s+dhcp\\s+pool\\s+(.+)$", RegexOption.IGNORE_CASE)
+     private val DHCP_NET_RE = Regex("^network\\s+([\\d.]+)\\s+([\\d.]+)", RegexOption.IGNORE_CASE)
+     private val DHCP_GW_RE = Regex("^default-router\\s+([\\d.]+)", RegexOption.IGNORE_CASE)
+     private val PORT_CH_RE = Regex("^port-channel(\\d+)$", RegexOption.IGNORE_CASE)
+ 
++    private val BGP_RE = Regex("^router bgp (\\d+)")
++    private val BGP_NBR_RE = Regex("^neighbor ([\\d.]+) remote-as (\\d+)")
++    private val BGP_NBR_DOWN_RE = Regex("^neighbor ([\\d.]+) shutdown")
++    private val BGP_NET_RE = Regex("^network ([\\d.]+)(?: mask ([\\d.]+))?")
++    private val BGP_REDIST_RE = Regex("^redistribute (connected|static|ospf|eigrp|rip)")
++    private val DHCP_EXCLUDED_RE = Regex("^ip dhcp excluded-address ([\\d.]+)(?: ([\\d.]+))?")
++    private val PASSIVE_WIRING_RE = Regex("patch panel|wall mount|power distribution", RegexOption.IGNORE_CASE)
++
++    /** Patch panels, wall mounts and power strips: copper pass-through, never an IP endpoint. */
++    fun isPassiveWiring(d: PtDevice): Boolean =
++        PASSIVE_WIRING_RE.containsMatchIn("${d.rawType} ${d.model.orEmpty()}")
++
++    private fun throughPort(port: String): String? = when {
++        port.startsWith("Jack", ignoreCase = true) -> "PunchDown" + port.substring(4)
++        port.startsWith("PunchDown", ignoreCase = true) -> "Jack" + port.substring(9)
++        else -> null
++    }
++
++    /** Links between real devices, following Jack N <-> PunchDown N through any passive wiring. */
++    private fun wiredLinks(doc: PtDocument): List<PtNetLink> {
++        val passive = doc.devices.indices.filter { isPassiveWiring(doc.devices[it]) }.toSet()
++        val peer = mutableMapOf<Pair<Int, String>, Pair<Int, String>>()
++        for (l in doc.links) {
++            peer[l.fromDeviceIndex to l.fromPort.lowercase()] = l.toDeviceIndex to l.toPort
++            peer[l.toDeviceIndex to l.toPort.lowercase()] = l.fromDeviceIndex to l.fromPort
++        }
++        val seen = mutableSetOf<Set<Pair<Int, String>>>()
++        return doc.links.mapNotNull { l ->
++            var a = l.fromDeviceIndex to l.fromPort
++            var b = l.toDeviceIndex to l.toPort
++            if (a.first in passive) {
++                val t = a
++                a = b
++                b = t
++            }
++            if (a.first in passive) return@mapNotNull null
++            var hops = 0
++            while (b.first in passive && hops++ < 16) {
++                val exit = throughPort(b.second) ?: break
++                b = peer[b.first to exit.lowercase()] ?: break
++            }
++            if (b.first in passive) return@mapNotNull null
++            val key = setOf(a.first to a.second.lowercase(), b.first to b.second.lowercase())
++            if (!seen.add(key)) return@mapNotNull null
++            val aName = doc.devices.getOrNull(a.first)?.name ?: return@mapNotNull null
++            val bName = doc.devices.getOrNull(b.first)?.name ?: return@mapNotNull null
++            PtNetLink(a = aName, aPort = a.second, b = bName, bPort = b.second)
++        }
++    }
++
+     private fun normIfName(raw: String): String {
+         val s = raw.trim().lowercase().replace(" ", "")
+         return when {
+             s.startsWith("tengigabitethernet") -> "te" + s.removePrefix("tengigabitethernet")
+             s.startsWith("gigabitethernet") -> "gi" + s.removePrefix("gigabitethernet")
+             s.startsWith("fastethernet") -> "fa" + s.removePrefix("fastethernet")
+@@ -233,21 +283,17 @@ object PingEngine {
+                 mask = primary?.subnetMask?.trim()?.takeIf { it.isNotEmpty() },
+                 gw = (d.gateway ?: primary?.gateway)?.trim()?.takeIf { it.isNotEmpty() },
+                 dhcp = d.interfaces.any { it.dhcpEnabled },
+                 passThroughL2 = d.category == PtDeviceCategory.IP_PHONE,
+                 isWirelessRouter = d.category == PtDeviceCategory.WIRELESS_ROUTER,
+                 isIpPhone = d.category == PtDeviceCategory.IP_PHONE,
+-                isAccessPoint = d.category == PtDeviceCategory.ACCESS_POINT
++                isAccessPoint = d.category == PtDeviceCategory.ACCESS_POINT,
++                isPassiveWiring = isPassiveWiring(d)
+             )
+         }
+-        val links = doc.links.mapNotNull { l ->
+-            val a = doc.devices.getOrNull(l.fromDeviceIndex)?.name ?: return@mapNotNull null
+-            val b = doc.devices.getOrNull(l.toDeviceIndex)?.name ?: return@mapNotNull null
+-            PtNetLink(a = a, aPort = l.fromPort, b = b, bPort = l.toPort)
+-        }
+-        return PtNet(devices = devices, links = links)
++        return PtNet(devices = devices, links = wiredLinks(doc))
+     }
+ 
+     private fun num(s: String): Long {
+         var acc = 0L
+         for (o in s.split('.')) {
+             acc = (acc * 256L) + (o.toLongOrNull() ?: 0L)
+@@ -354,25 +400,33 @@ object PingEngine {
+         var bw: Long? = null,
+         var portSecurity: Boolean = false,
+         var cryptoMap: String? = null,
+         val virtualIps: MutableSet<String> = mutableSetOf(),
+         var channelGroup: Int? = null,
+         var ospfPid: String? = null,
+-        var ospfArea: String? = null
++        var ospfArea: String? = null,
++        var dhcpClient: Boolean = false
+     ) {
+         fun matchesIp(candidate: String?): Boolean =
+             candidate != null && (ip == candidate || candidate in virtualIps)
+     }
+ 
+     private data class DhcpPool(
+         val name: String,
+         var network: String? = null,
+         var mask: String? = null,
+         var defaultRouter: String? = null
+     )
+ 
++    private class BgpCfg(val asn: Int) {
++        val neighbors = mutableMapOf<String, Int>()
++        val shutdown = mutableSetOf<String>()
++        val networks = mutableListOf<Pair<String, String>>()
++        val redist = mutableSetOf<String>()
++    }
++
+     private data class NetStmt(val ip: String, val mask: String, val area: String?)
+ 
+     private data class ProtoCfg(
+         val id: String?,
+         val nets: MutableList<NetStmt> = mutableListOf(),
+         val passive: MutableList<String> = mutableListOf(),
+@@ -414,13 +468,15 @@ object PingEngine {
+         val defaultNets: MutableList<String> = mutableListOf(),
+         val hasIpRouting: Boolean = false,
+         val isDhcpClient: Boolean = false,
+         val passThroughL2: Boolean = false,
+         val isWirelessRouter: Boolean = false,
+         val isIpPhone: Boolean = false,
+-        val isAccessPoint: Boolean = false
++        val isAccessPoint: Boolean = false,
++        var bgp: BgpCfg? = null,
++        val dhcpExcluded: MutableList<Pair<Long, Long>> = mutableListOf()
+     )
+ 
+     private fun parse(d: PtNetDevice, bestEffort: Boolean): ParsedDev {
+         var effectiveType = d.type
+         val r = ParsedDev(
+             name = d.name,
+@@ -435,12 +491,13 @@ object PingEngine {
+             isIpPhone = d.isIpPhone,
+             isAccessPoint = d.isAccessPoint
+         )
+         var cur: ParsedIf? = null
+         var curDhcpPool: DhcpPool? = null
+         var proto: ProtoCfg? = null
++        var bgp: BgpCfg? = null
+         var aclId: String? = null
+         var aclExt = false
+         var hasIpRouting = false
+ 
+         fun addRule(id: String, text: String, ext: Boolean) {
+             val parts = text.split(WS_SPLIT).filter { it.isNotEmpty() }
+@@ -476,12 +533,13 @@ object PingEngine {
+             val l = raw.trim()
+             if (l.isEmpty()) continue
+             if (!WS_START.containsMatchIn(raw)) {
+                 cur = null
+                 curDhcpPool = null
+                 proto = null
++                bgp = null
+                 aclId = null
+             }
+             if (l.equals("ip routing", ignoreCase = true)) hasIpRouting = true
+             if (UNSUPPORTED.any { it.containsMatchIn(l) }) r.odd.add(l)
+ 
+             var m: MatchResult?
+@@ -496,12 +554,31 @@ object PingEngine {
+                     val pName = m!!.groupValues[1]
+                     val pId = m!!.groupValues[2].takeIf { it.isNotEmpty() }
+                     val pCfg = ProtoCfg(id = pId)
+                     r.proto[pName] = pCfg
+                     proto = pCfg
+                 }
++                BGP_RE.find(l).also { m = it } != null -> {
++                    val cfg = BgpCfg(m!!.groupValues[1].toIntOrNull() ?: 0)
++                    r.bgp = cfg
++                    bgp = cfg
++                }
++                bgp != null -> {
++                    val b = bgp!!
++                    when {
++                        BGP_NBR_RE.find(l).also { m = it } != null ->
++                            b.neighbors[m!!.groupValues[1]] = m!!.groupValues[2].toIntOrNull() ?: 0
++                        BGP_NBR_DOWN_RE.find(l).also { m = it } != null -> b.shutdown.add(m!!.groupValues[1])
++                        BGP_NET_RE.find(l).also { m = it } != null -> {
++                            val ip = m!!.groupValues[1]
++                            val mask = m!!.groupValues[2].takeIf { it.isNotEmpty() } ?: classful(ip)
++                            if (isIP(ip) && isIP(mask)) b.networks.add(ip to mask)
++                        }
++                        BGP_REDIST_RE.find(l).also { m = it } != null -> b.redist.add(m!!.groupValues[1])
++                    }
++                }
+                 NAMED_ACL_RE.find(l).also { m = it } != null -> {
+                     aclExt = m!!.groupValues[1] == "extended"
+                     aclId = m!!.groupValues[2]
+                 }
+                 NUM_ACL_RE.find(l).also { m = it } != null -> {
+                     val idStr = m!!.groupValues[1]
+@@ -546,12 +623,17 @@ object PingEngine {
+                 NAT_DYN_RE.find(l).also { m = it } != null -> {
+                     r.natDyn.add(NatDyn(m!!.groupValues[1], m!!.groupValues[2], m!!.groupValues[3]))
+                 }
+                 NAT_POOL_RE.find(l).also { m = it } != null -> {
+                     r.pools[m!!.groupValues[1]] = m!!.groupValues[2]
+                 }
++                DHCP_EXCLUDED_RE.find(l).also { m = it } != null -> {
++                    val first = m!!.groupValues[1]
++                    val last = m!!.groupValues[2].takeIf { it.isNotEmpty() } ?: first
++                    r.dhcpExcluded.add(num(first) to num(last))
++                }
+                 DHCP_POOL_RE.find(l).also { m = it } != null -> {
+                     val pool = DhcpPool(name = m!!.groupValues[1].trim())
+                     r.dhcpPools.add(pool)
+                     curDhcpPool = pool
+                 }
+                 curDhcpPool != null -> {
+@@ -566,12 +648,13 @@ object PingEngine {
+                         }
+                     }
+                 }
+                 cur != null -> {
+                     val c = cur!!
+                     when {
++                        l == "ip address dhcp" -> c.dhcpClient = true
+                         IP_ADDR_RE.find(l).also { m = it } != null -> {
+                             c.ip = m!!.groupValues[1]
+                             c.mask = m!!.groupValues[2]
+                         }
+                         l == "shutdown" -> c.down = true
+                         SW_MODE_RE.find(l).also { m = it } != null -> c.mode = m!!.groupValues[1]
+@@ -742,22 +825,31 @@ object PingEngine {
+         val out: ParsedIf,
+         val via: String?,
+         val src: String,
+         val line: String = ""
+     )
+     private data class Pkt(val src: String, val dst: String, val type: String)
++    private data class BgpRoute(
++        val asPath: List<Int>,
++        val via: String?,
++        val out: ParsedIf?,
++        val ibgp: Boolean,
++        val local: Boolean
++    )
++    private data class BgpSession(val local: ParsedDev, val peer: ParsedDev, val via: String, val out: ParsedIf)
+ 
+     private class BuiltNet(net: PtNet, bestEffort: Boolean) {
+         val dev: Map<String, ParsedDev> = net.devices.associate { it.name to parse(it, bestEffort) }
+         val allLinks: List<PtNetLink> = net.links
+         val routers: List<ParsedDev> = dev.values.filter { it.type == "Router" }
+         val adj: Map<String, MutableMap<String, MutableList<AdjEntry>>> = mapOf(
+             "eigrp" to mutableMapOf(),
+             "ospf" to mutableMapOf(),
+             "rip" to mutableMapOf()
+         )
++        private val bgpTables: Map<String, Map<Pair<String, String>, BgpRoute>> by lazy { buildBgpTables() }
+ 
+         fun iface(d: ParsedDev?, n: String): ParsedIf? {
+             if (d == null) return null
+             val norm = normIfName(n)
+             return d.ifs.firstOrNull { it.name == n } ?: d.ifs.firstOrNull { normIfName(it.name) == norm }
+         }
+@@ -1027,13 +1119,100 @@ object PingEngine {
+             val norm = normIfName(i.name)
+             val isExplicitPassive = proto.passive.any { normIfName(it) == norm }
+             val isExplicitActive = proto.active.any { normIfName(it) == norm }
+             return isExplicitPassive || (proto.allPassive && !isExplicitActive)
+         }
+ 
++        /** `ip address dhcp` router ports: lease from a pool on the same segment, as IOS does at boot. */
++        private fun leaseRouterPorts() {
++            for (r in routers) {
++                for (i in r.ifs) {
++                    if (!i.dhcpClient || i.down || i.ip != null) continue
++                    for ((server, serverIf) in segment(r.name, phys(i.name), null)) {
++                        val pool = server.dhcpPools.firstOrNull { same(serverIf.ip, it.network, it.mask) } ?: continue
++                        val mask = pool.mask ?: continue
++                        val network = num(pool.network!!) and num(mask)
++                        val broadcast = network or (num(mask).inv() and 0xFFFF_FFFFL)
++                        val used = dev.values.flatMap { d -> d.ifs.mapNotNull { it.ip } }.toSet()
++                        var cur = network + 1
++                        var guard = 0
++                        while (cur < broadcast && guard++ < 4096 &&
++                            (str(cur) in used || server.dhcpExcluded.any { (a, b) -> cur in a..b })
++                        ) cur++
++                        if (cur >= broadcast) continue
++                        i.ip = str(cur)
++                        i.mask = mask
++                        val gateway = pool.defaultRouter
++                        if (gateway != null && isIP(gateway)) {
++                            r.statics.add(
++                                StaticEntry("0.0.0.0", "0.0.0.0", gateway, null, 254, "ip address dhcp (DHCP default route)")
++                            )
++                        }
++                        break
++                    }
++                }
++            }
++        }
++
++        private fun netKey(ip: String, mask: String): Pair<String, String> = str(num(ip) and num(mask)) to mask
++
++        /** Converged eBGP/iBGP tables: working sessions, originated prefixes, shortest AS path. */
++        private fun buildBgpTables(): Map<String, Map<Pair<String, String>, BgpRoute>> {
++            val speakers = routers.filter { it.bgp != null && on(it) }
++            val tables = speakers.associate { it.name to mutableMapOf<Pair<String, String>, BgpRoute>() }
++            val sessions = mutableListOf<BgpSession>()
++            for (r in speakers) {
++                val cfg = r.bgp!!
++                val igpRoutes = rib(r, withBgp = false)
++                val wanted = cfg.networks.map { netKey(it.first, it.second) }.toSet()
++                for (e in igpRoutes) {
++                    val key = netKey(e.net, e.mask)
++                    val redistributed = e.mask != "0.0.0.0" && (
++                        e.src in cfg.redist ||
++                            (e.src == "connected" && cfg.redist.any { match(r, it, e.out) != null })
++                        )
++                    if (key in wanted || redistributed) {
++                        tables.getValue(r.name)[key] = BgpRoute(emptyList(), null, null, ibgp = false, local = true)
++                    }
++                }
++                for ((ip, remoteAs) in cfg.neighbors) {
++                    if (ip in cfg.shutdown) continue
++                    val peer = speakers.firstOrNull { p ->
++                        p !== r && p.bgp!!.asn == remoteAs && up(p).any { it.ip == ip }
++                    } ?: continue
++                    val peerCfg = peer.bgp!!
++                    val answers = peerCfg.neighbors.any { (address, asn) ->
++                        asn == cfg.asn && address !in peerCfg.shutdown && up(r).any { it.ip == address }
++                    }
++                    if (!answers) continue
++                    val route = igpRoutes.filter { same(it.net, ip, it.mask) }.maxByOrNull { num(it.mask) } ?: continue
++                    sessions.add(BgpSession(r, peer, route.via ?: ip, route.out))
++                }
++            }
++            repeat(16) {
++                for (s in sessions) {
++                    val mine = tables.getValue(s.local.name)
++                    val localAs = s.local.bgp!!.asn
++                    val peerAs = s.peer.bgp!!.asn
++                    val ibgp = localAs == peerAs
++                    for ((key, route) in tables.getValue(s.peer.name).toList()) {
++                        if (ibgp && route.ibgp) continue
++                        val path = if (ibgp) route.asPath else listOf(peerAs) + route.asPath
++                        if (!ibgp && localAs in path) continue
++                        val best = mine[key]
++                        if (best == null || (!best.local && path.size < best.asPath.size)) {
++                            mine[key] = BgpRoute(path, s.via, s.out, ibgp, local = false)
++                        }
++                    }
++                }
++            }
++            return tables
++        }
++
+         init {
++            leaseRouterPorts()
+             for (p in adj.keys) {
+                 for (r in routers) {
+                     val list = mutableListOf<AdjEntry>()
+                     adj[p]!![r.name] = list
+                     for (i in up(r)) {
+                         val a = match(r, p, i) ?: continue
+@@ -1082,13 +1261,13 @@ object PingEngine {
+                     }
+                 }
+             }
+             return best
+         }
+ 
+-        fun rib(r: ParsedDev, depth: Int = 0): List<RouteEntry> {
++        fun rib(r: ParsedDev, depth: Int = 0, withBgp: Boolean = true): List<RouteEntry> {
+             val table = mutableListOf<RouteEntry>()
+             for (i in up(r)) {
+                 val ip = i.ip ?: continue
+                 val mask = i.mask ?: continue
+                 table.add(RouteEntry(ip, mask, ad = 0, metric = 0, out = i, via = null, src = "connected"))
+             }
+@@ -1169,12 +1348,47 @@ object PingEngine {
+                                 }
+                             }
+                         }
+                     }
+                 }
+             }
++            if (withBgp) {
++                if (r.bgp != null) {
++                    for ((key, route) in bgpTables[r.name].orEmpty()) {
++                        val outIf = route.out ?: continue
++                        if (route.local) continue
++                        table.add(
++                            RouteEntry(
++                                key.first, key.second,
++                                ad = if (route.ibgp) 200 else 20,
++                                metric = route.asPath.size.toLong(),
++                                out = outIf, via = route.via, src = "bgp"
++                            )
++                        )
++                    }
++                }
++                // eBGP routes that a border router redistributes into this router's IGP
++                for ((p, extAd) in listOf("eigrp" to 170, "ospf" to 110, "rip" to 120)) {
++                    if (!r.proto.containsKey(p)) continue
++                    for ((name, b) in protoBestPaths(r, p)) {
++                        val border = dev[name] ?: continue
++                        val outIf = b.out ?: continue
++                        if (name == r.name || border.bgp == null || border.proto[p]?.redist?.contains("bgp") != true) continue
++                        for ((key, route) in bgpTables[name].orEmpty()) {
++                            if (route.local || route.ibgp) continue
++                            table.add(
++                                RouteEntry(
++                                    key.first, key.second,
++                                    ad = extAd, metric = b.m + 20,
++                                    out = outIf, via = b.via, src = "$p-ext-bgp"
++                                )
++                            )
++                        }
++                    }
++                }
++            }
+             for (defNet in r.defaultNets) {
+                 val bestMatch = table.filter { it.net != "0.0.0.0" && same(it.net, defNet, it.mask) }.minByOrNull { it.ad }
+                 if (bestMatch != null && table.none { it.net == "0.0.0.0" && it.mask == "0.0.0.0" }) {
+                     table.add(
+                         RouteEntry(
+                             "0.0.0.0",
+@@ -1802,12 +2016,21 @@ object PingEngine {
+                 n.up(target).mapNotNull { it.ip }.distinct()
+             } else emptyList()
+             val dst = if (isIP(to)) to else target?.let {
+                 if (targetMultiIps.isNotEmpty()) targetMultiIps.first() else it.ip
+             }
+             val src = if (from.type == "Router") null else from.ip
++            val cabling = net.devices.firstOrNull { it.isPassiveWiring && (it.name == fromName || it.name == to) }
++            if (cabling != null) {
++                return res(
++                    false, "PKA", "NO_IP", cabling.name,
++                    "${cabling.name} is passive cabling",
++                    "Patch panels, wall mounts and power strips have no IP address.",
++                    "Pick a PC, server, router or switch instead."
++                )
++            }
+             if (!isIP(dst)) {
+                 val isEndDevice = target?.type == "Pc" || target?.type == "Server"
+                 val dhcpTarget = target?.isDhcpClient == true
+                 return when {
+                     target?.isIpPhone == true -> res(
+                         false, "PKA", if (dhcpTarget) "NO_DEST_IP" else "NO_DEST_IP", to,
+@@ -1867,12 +2090,24 @@ object PingEngine {
+                         "IP or mask is empty.",
+                         "Set the IP and mask in $fromName Desktop > IP Configuration."
+                     )
+                 }
+             }
+ 
++            val selfSource = src?.startsWith("169.254.") == true
++            val selfDest = dst!!.startsWith("169.254.")
++            if (selfSource != selfDest) {
++                val who = if (selfDest) to else fromName
++                return res(
++                    false, "PKA", if (selfDest) "NO_DEST_IP" else "NO_IP", who,
++                    "$who has only a 169.254 self-assigned address",
++                    "DHCP had not answered when the file was saved. Wireless controller WLANs are not simulated.",
++                    "Renew DHCP in Packet Tracer, or set a static IP."
++                )
++            }
++
+             fun runAttempt(targetIp: String): PingEngineResult {
+                 val first = src ?: run {
+                     val rt = n.lookup(from, targetIp)
+                     rt?.out?.ip ?: n.up(from).firstOrNull()?.ip ?: from.ip
+                 }
+                 if (!isIP(first)) {
+diff --git a/app/src/main/java/com/example/ui/screens/PacketTracerDiagnoseDialog.kt b/app/src/main/java/com/example/ui/screens/PacketTracerDiagnoseDialog.kt
+index facf71f..b17e6ec 100644
+--- a/app/src/main/java/com/example/ui/screens/PacketTracerDiagnoseDialog.kt
++++ b/app/src/main/java/com/example/ui/screens/PacketTracerDiagnoseDialog.kt
+@@ -239,15 +239,15 @@ fun PacketTracerDiagnoseDialog(
+                                 fontSize = 12.5.sp,
+                                 fontWeight = FontWeight.Bold,
+                                 color = Color(0xFF0F172A)
+                             )
+                             Text(
+                                 text = if (bestEffort && bypassedCount > 0) {
+-                                    "Bypassing $bypassedCount remaining unsimulated line(s) (e.g. BGP, PBR, VRF)."
++                                    "Bypassing $bypassedCount remaining unsimulated line(s) (e.g. PBR, VRF)."
+                                 } else {
+-                                    "Skip remaining unsimulated lines (e.g. BGP, PBR, QoS, VRF) instead of halting."
++                                    "Skip remaining unsimulated lines (e.g. PBR, QoS, VRF) instead of halting."
+                                 },
+                                 fontSize = 11.sp,
+                                 color = if (bestEffort) Color(0xFF92400E) else Color(0xFF475569),
+                                 fontWeight = if (bestEffort) FontWeight.Medium else FontWeight.Normal,
+                                 lineHeight = 15.sp
+                             )

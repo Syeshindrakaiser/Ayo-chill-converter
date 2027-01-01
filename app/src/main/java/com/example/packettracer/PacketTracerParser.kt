@@ -84,6 +84,22 @@ object PacketTracerParser {
         var portDns: String? = null
         var dhcpEnabled: Boolean = false
         var description: String? = null
+        val ipv6Tags = mutableMapOf<String, String>()
+        var nestedIpv6Address: String? = null
+        var nestedIpv6Prefix: Int? = null
+        var nestedIpv6LinkLocal: String? = null
+
+        fun addNestedIpv6(addrRaw: String, prefixRaw: Int?) {
+            val cleaned = addrRaw.substringBefore('/').trim()
+            if (cleaned.isEmpty() || cleaned == "::") return
+            val parsedPrefix = prefixRaw ?: addrRaw.takeIf { it.contains('/') }?.substringAfter('/')?.trim()?.toIntOrNull()
+            if (cleaned.startsWith("fe80:", ignoreCase = true)) {
+                if (nestedIpv6LinkLocal == null) nestedIpv6LinkLocal = cleaned
+            } else if (nestedIpv6Address == null) {
+                nestedIpv6Address = cleaned
+                nestedIpv6Prefix = parsedPrefix
+            }
+        }
 
         fun build(): XmlPortInfo {
             val ip = IP_TAGS.firstNotNullOfOrNull { tag ->
@@ -92,7 +108,33 @@ object PacketTracerParser {
             val subnet = SUBNET_TAGS.firstNotNullOfOrNull { tag ->
                 subnetCandidates[tag]?.takeIf { it.isNotEmpty() && it != "0.0.0.0" }
             }
-            return XmlPortInfo(type, power, mac, ip, subnet, portGateway, portDns, dhcpEnabled, description)
+            val rawV6 = (ipv6Tags["IPV6_ADDRESS"] ?: ipv6Tags["IPV6_ADDR"] ?: ipv6Tags["IPV6_PORT_ADDRESS"])
+                ?.takeIf { it.isNotBlank() && it != "::" }
+            val v6Addr = rawV6?.substringBefore('/')?.trim()?.takeIf { it.isNotEmpty() && it != "::" }
+                ?: nestedIpv6Address
+            val v6Prefix = rawV6?.takeIf { it.contains('/') }?.substringAfter('/')?.trim()?.toIntOrNull()
+                ?: ipv6Tags["IPV6_PREFIX_LEN"]?.toIntOrNull()
+                ?: ipv6Tags["IPV6_PREFIX_LENGTH"]?.toIntOrNull()
+                ?: ipv6Tags["IPV6_PREFIX"]?.toIntOrNull()
+                ?: ipv6Tags["IPV6_SUBNET"]?.toIntOrNull()
+                ?: ipv6Tags["IPV6_MASK"]?.toIntOrNull()
+                ?: nestedIpv6Prefix
+            val v6LinkLocal = (ipv6Tags["IPV6_LINK_LOCAL"]
+                ?: ipv6Tags["IPV6_LINK_LOCAL_ADDRESS"]
+                ?: nestedIpv6LinkLocal
+                ?: ipv6Tags["IPV6_DEFAULT_LINK_LOCAL"])
+                ?.takeIf { it.isNotBlank() && it != "::" }
+            val v6Gateway = (ipv6Tags["IPV6_DEFAULT_GATEWAY"] ?: ipv6Tags["IPV6_GATEWAY"] ?: ipv6Tags["IPV6_PORT_GATEWAY"])
+                ?.takeIf { it.isNotBlank() && it != "::" }
+            val v6Auto = (ipv6Tags["IPV6_AUTO_CONFIG"]
+                ?: ipv6Tags["IPV6_AUTOCONFIG"]
+                ?: ipv6Tags["IPV6_ADDRESS_AUTOCONFIG"]
+                ?: ipv6Tags["IPV6_SLAAC"])
+                ?.equals("true", ignoreCase = true) == true
+            return XmlPortInfo(
+                type, power, mac, ip, subnet, portGateway, portDns, dhcpEnabled, description,
+                v6Addr, v6Prefix, v6LinkLocal, v6Gateway, v6Auto
+            )
         }
 
         companion object {
@@ -128,6 +170,7 @@ object PacketTracerParser {
         val vlans = mutableListOf<Pair<Int, String>>()
         var hasWirelessPort: Boolean = false
         val ssids = linkedSetOf<String>()
+        val wlcWlans = mutableListOf<PtWlcWlan>()
         var wrLanIp: String? = null
         var wrLanMask: String? = null
         var wrWanIp: String? = null
@@ -215,12 +258,21 @@ object PacketTracerParser {
         private var curModuleDepth = -1
         private var curPort: RawPortBuilder? = null
         private var curPortDepth = -1
+        private var curIpv6AddressesDepth = -1
+        private var curIpv6AddrDepth = -1
+        private var curIpv6AddrStr: String? = null
+        private var curIpv6AddrPrefix: Int? = null
         private var curRunCfgDepth = -1
         private var curStartCfgDepth = -1
         private var curDnsClientDepth = -1
         private var curVlansDepth = -1
         private var curVlan: RawVlanBuilder? = null
         private var curVlanDepth = -1
+        private var curCapwapAcDepth = -1
+        private var curWlansDepth = -1
+        private var curWlanConfigDepth = -1
+        private var curWlanSsid: String? = null
+        private var curWlanVlan: Int? = null
 
         private var curLink: RawLink? = null
         private var curLinkDepth = -1
@@ -446,6 +498,7 @@ object PacketTracerParser {
                         "MODULE" -> curModuleDepth = depth
                         "DNS_CLIENT" -> curDnsClientDepth = depth
                         "VLANS" -> curVlansDepth = depth
+                        "CAPWAP_AC" -> curCapwapAcDepth = depth
                         "TYPE" -> {
                             attributes?.getValue("model")?.trim()?.takeIf { it.isNotEmpty() }?.let {
                                 dev.typeModelAttr = it
@@ -490,16 +543,52 @@ object PacketTracerParser {
                     return
                 }
 
+                // CAPWAP_AC -> WLANS -> WLAN_CONFIG
+                if (curCapwapAcDepth >= 0 && depth > curCapwapAcDepth) {
+                    if (depth == curCapwapAcDepth + 1 && upper == "WLANS") {
+                        curWlansDepth = depth
+                    } else if (curWlansDepth >= 0 && depth == curWlansDepth + 1 && upper == "WLAN_CONFIG") {
+                        curWlanConfigDepth = depth
+                        curWlanSsid = null
+                        curWlanVlan = null
+                    } else if (curWlanConfigDepth >= 0 && depth == curWlanConfigDepth + 1 &&
+                        (upper == "SSID" || upper == "VLAN" || upper == "VLAN_ID" || upper == "VLANID")
+                    ) {
+                        startCapture(depth)
+                    }
+                    return
+                }
+
                 // MODULE -> PORT (recursive)
                 if (curModuleDepth >= 0 && depth > curModuleDepth) {
                     if (curPort == null && upper == "PORT") {
                         curPort = RawPortBuilder()
                         curPortDepth = depth
+                        curIpv6AddressesDepth = -1
+                        curIpv6AddrDepth = -1
                         return
                     }
-                    if (curPort != null && depth == curPortDepth + 1 && upper in PORT_CHILD_TAGS) {
-                        startCapture(depth)
-                        return
+                    if (curPort != null) {
+                        if (depth == curPortDepth + 1 && upper == "IPV6_ADDRESSES") {
+                            curIpv6AddressesDepth = depth
+                            return
+                        }
+                        if (curIpv6AddressesDepth >= 0 && depth > curIpv6AddressesDepth) {
+                            if (depth == curIpv6AddressesDepth + 1 && upper == "IPV6_ADDRESS") {
+                                curIpv6AddrDepth = depth
+                                curIpv6AddrStr = null
+                                curIpv6AddrPrefix = null
+                            } else if (curIpv6AddrDepth >= 0 && depth == curIpv6AddrDepth + 1 &&
+                                (upper == "ADDRESS" || upper == "PREFIX" || upper == "PREFIX_LEN" || upper == "PREFIX_LENGTH")
+                            ) {
+                                startCapture(depth)
+                            }
+                            return
+                        }
+                        if (depth == curPortDepth + 1 && (upper in PORT_CHILD_TAGS || upper.startsWith("IPV6_"))) {
+                            startCapture(depth)
+                            return
+                        }
                     }
                 }
 
@@ -737,6 +826,27 @@ object PacketTracerParser {
                 }
 
                 if (curPort != null) {
+                    if (curIpv6AddrDepth >= 0) {
+                        if (depth == curIpv6AddrDepth + 1 && captured != null) {
+                            val t = captured.trim()
+                            when (upper) {
+                                "ADDRESS" -> if (t.isNotEmpty() && t != "::") curIpv6AddrStr = t
+                                "PREFIX", "PREFIX_LEN", "PREFIX_LENGTH" -> curIpv6AddrPrefix = t.toIntOrNull()
+                            }
+                            return
+                        }
+                        if (depth == curIpv6AddrDepth) {
+                            curIpv6AddrStr?.let { curPort!!.addNestedIpv6(it, curIpv6AddrPrefix) }
+                            curIpv6AddrDepth = -1
+                            curIpv6AddrStr = null
+                            curIpv6AddrPrefix = null
+                            return
+                        }
+                    }
+                    if (curIpv6AddressesDepth == depth) {
+                        curIpv6AddressesDepth = -1
+                        return
+                    }
                     if (depth == curPortDepth + 1 && captured != null) {
                         val p = curPort!!
                         val t = captured.trim()
@@ -753,6 +863,7 @@ object PacketTracerParser {
                             "PORT_DNS" -> p.portDns = t.takeIf { it.isNotEmpty() }
                             "PORT_DHCP_ENABLE" -> p.dhcpEnabled = t.equals("true", true)
                             "DESCRIPTION" -> p.description = t.takeIf { it.isNotEmpty() }
+                            else -> if (upper.startsWith("IPV6_") && t.isNotEmpty()) p.ipv6Tags[upper] = t
                         }
                         if (upper in WR_LAN_MASK_TAGS && dev.wrLanMask == null && isValidIpv4NonZero(t)) {
                             dev.wrLanMask = t
@@ -763,6 +874,10 @@ object PacketTracerParser {
                         dev.xmlPorts.add(curPort!!.build())
                         curPort = null
                         curPortDepth = -1
+                        curIpv6AddressesDepth = -1
+                        curIpv6AddrDepth = -1
+                        curIpv6AddrStr = null
+                        curIpv6AddrPrefix = null
                         return
                     }
                 }
@@ -787,6 +902,29 @@ object PacketTracerParser {
                 }
 
                 if (curVlansDepth == depth) { curVlansDepth = -1; return }
+                if (curWlanConfigDepth >= 0 && depth == curWlanConfigDepth + 1 && captured != null) {
+                    val t = captured.trim()
+                    when (upper) {
+                        "SSID" -> if (t.isNotEmpty()) {
+                            curWlanSsid = t
+                            dev.ssids.add(t)
+                        }
+                        "VLAN", "VLAN_ID", "VLANID" -> curWlanVlan = t.toIntOrNull()
+                    }
+                    return
+                }
+                if (curWlanConfigDepth == depth) {
+                    val ssid = curWlanSsid
+                    if (!ssid.isNullOrBlank()) {
+                        dev.wlcWlans.add(PtWlcWlan(ssid = ssid, vlanId = (curWlanVlan ?: 0).coerceAtLeast(0)))
+                    }
+                    curWlanConfigDepth = -1
+                    curWlanSsid = null
+                    curWlanVlan = null
+                    return
+                }
+                if (curWlansDepth == depth) { curWlansDepth = -1; return }
+                if (curCapwapAcDepth == depth) { curCapwapAcDepth = -1; return }
                 if (curDnsClientDepth >= 0 && depth == curDnsClientDepth + 1 && upper == "SERVER_IP" && captured != null) {
                     dev.engineDns = captured.trim().takeIf { it.isNotEmpty() }
                     return
@@ -865,6 +1003,11 @@ object PacketTracerParser {
                     rawDevices.add(dev)
                     curDevice = null
                     curDeviceDepth = -1
+                    curCapwapAcDepth = -1
+                    curWlansDepth = -1
+                    curWlanConfigDepth = -1
+                    curWlanSsid = null
+                    curWlanVlan = null
                     return
                 }
             }
@@ -1046,7 +1189,9 @@ object PacketTracerParser {
                 category == PtDeviceCategory.ROUTER || category == PtDeviceCategory.WIRELESS_ROUTER
             ),
             dynamicRoutingProtocols = parsedCfg?.dynamicRoutingProtocols.orEmpty(),
-            hasNat = hasNat
+            hasNat = hasNat,
+            wlcWlans = raw.wlcWlans.toList(),
+            ssids = raw.ssids.toList()
         )
     }
 
@@ -1059,7 +1204,12 @@ object PacketTracerParser {
         val portGateway: String?,
         val portDns: String?,
         val dhcpEnabled: Boolean,
-        val description: String?
+        val description: String?,
+        val ipv6Address: String? = null,
+        val ipv6PrefixLength: Int? = null,
+        val ipv6LinkLocal: String? = null,
+        val ipv6Gateway: String? = null,
+        val ipv6AutoConfig: Boolean = false
     )
 
     private data class ParsedIosConfig(
@@ -1425,7 +1575,12 @@ object PacketTracerParser {
                     macAddress = iface.macAddress ?: matchedXml?.mac,
                     switchportMode = defaultSwitchMode,
                     accessVlan = defaultAccessVlan,
-                    nativeVlan = defaultNativeVlan
+                    nativeVlan = defaultNativeVlan,
+                    ipv6Address = iface.ipv6Address ?: matchedXml?.ipv6Address,
+                    ipv6PrefixLength = iface.ipv6PrefixLength ?: matchedXml?.ipv6PrefixLength,
+                    ipv6LinkLocal = iface.ipv6LinkLocal ?: matchedXml?.ipv6LinkLocal,
+                    ipv6Gateway = iface.ipv6Gateway ?: matchedXml?.ipv6Gateway,
+                    ipv6AutoConfig = iface.ipv6AutoConfig || (matchedXml?.ipv6AutoConfig == true)
                 )
             }
         }
@@ -1449,18 +1604,29 @@ object PacketTracerParser {
                 dhcpEnabled = inferredDhcp,
                 gateway = p.portGateway ?: engineGateway,
                 dnsServer = p.portDns ?: engineDns,
-                description = p.description
+                description = p.description,
+                ipv6Address = p.ipv6Address,
+                ipv6PrefixLength = p.ipv6PrefixLength,
+                ipv6LinkLocal = p.ipv6LinkLocal,
+                ipv6Gateway = p.ipv6Gateway,
+                ipv6AutoConfig = p.ipv6AutoConfig
             )
         }
     }
 
     private fun derivePortName(xmlType: String, counters: MutableMap<String, Int>): String {
         val prefix = when {
+            xmlType.contains("Management", true) -> "Management"
+            xmlType.contains("TenGigabit", true) -> "TenGigabitEthernet"
             xmlType.contains("Gigabit", true) -> "GigabitEthernet"
             xmlType.contains("FastEthernet", true) -> "FastEthernet"
             xmlType.contains("Serial", true) -> "Serial"
             xmlType.contains("Fiber", true) -> "Fiber"
             xmlType.contains("Wireless", true) -> "Wireless"
+            xmlType.contains("Bluetooth", true) -> "Bluetooth"
+            xmlType.contains("Cellular", true) || xmlType.contains("LTE", true) || xmlType.contains("3G4G", true) || xmlType.contains("5G", true) -> "Cellular"
+            xmlType.contains("Coaxial", true) -> "Coaxial"
+            xmlType.contains("Usb", true) -> "USB"
             else -> "Ethernet"
         }
         val num = counters.getOrDefault(prefix, 0)
@@ -1685,9 +1851,14 @@ object PacketTracerParser {
             if (!isWirelessClient) continue
 
             val targetHub = if (hint != null && hint.ssids.isNotEmpty()) {
-                hubs.firstOrNull { hub ->
+                // Several access points can share one SSID: join the nearest of them
+                hubs.filter { hub ->
                     val hubSsids = hints.getOrNull(hub.index)?.ssids.orEmpty()
                     hubSsids.any { hs -> hint.ssids.any { cs -> cs.equals(hs, ignoreCase = true) } }
+                }.minByOrNull { hub ->
+                    val dx = hub.x - d.x
+                    val dy = hub.y - d.y
+                    dx * dx + dy * dy
                 }
             } else {
                 null
@@ -1716,9 +1887,14 @@ object PacketTracerParser {
         val t = rawType.lowercase()
         val m = model.orEmpty().lowercase()
         return when {
+            t.contains("power distribution") || m.contains("power distribution") || t == "pdu" -> PtDeviceCategory.POWER_PDU
+            t.contains("patch panel") || m.contains("patch panel") -> PtDeviceCategory.PATCH_PANEL
+            t.contains("wall mount") || m.contains("wall mount") -> PtDeviceCategory.WALL_MOUNT
             m.contains("3560") || m.contains("3650") || t.contains("multilayer") -> PtDeviceCategory.MULTILAYER_SWITCH
             t.contains("tablet") || m.contains("tablet") -> PtDeviceCategory.TABLET
             t.contains("smartphone") || t.contains("pda") || m.contains("smartphone") || m.contains("pda") -> PtDeviceCategory.SMARTPHONE
+            t.contains("home gateway") || m.contains("dlc100") || t.contains("network controller") ||
+                t.contains("sdn controller") || m.contains("dnac") || t.contains("meraki server") -> PtDeviceCategory.CONTROLLER
             (t.contains("wireless") && t.contains("router")) || t.contains("home router") || m.contains("wrt") || m.contains("home") -> PtDeviceCategory.WIRELESS_ROUTER
             m.contains("wlc") || t.contains("wlc") || (t.contains("wireless") && t.contains("controller")) ||
                 m.contains("3504") || m.contains("2504") || m.contains("5508") || m.contains("5520") || m.contains("9800") -> PtDeviceCategory.WLC
@@ -1726,16 +1902,28 @@ object PacketTracerParser {
             t.contains("accesspoint") || t.contains("access point") || m == "ap-pt" || m.startsWith("ap-") ||
                 m.contains("3702") || m == "lap" || m.startsWith("lap-") || m.contains("air-lap") ||
                 m.contains("lwap") || t.startsWith("ap") -> PtDeviceCategory.ACCESS_POINT
+            t.contains("cell tower") || t.contains("central office") -> PtDeviceCategory.CELL_TOWER
+            t.contains("media converter") || t.contains("coaxial splitter") || t.contains("splitter") || m.contains("media converter") -> PtDeviceCategory.MEDIA_CONVERTER
             t.contains("modem") || m.contains("modem") -> PtDeviceCategory.MODEM
             t.contains("router") -> PtDeviceCategory.ROUTER
             t.contains("switch") || t.contains("bridge") -> PtDeviceCategory.SWITCH
             t.contains("server") -> PtDeviceCategory.SERVER
             t == "pc" || m.startsWith("pc") || t.contains("wireless end device") -> PtDeviceCategory.PC
-            t.contains("firewall") || m.contains("asa") -> PtDeviceCategory.FIREWALL
+            t.contains("firewall") || t.contains("asa") || m.contains("asa") || t.contains("firepower") ||
+                t.contains("ftd") || m.contains("ftd") || m.contains("pix") ||
+                m.contains("5506") || m.contains("5505") || m.contains("5510") || m.contains("5525") ||
+                m.contains("5540") || m.contains("5555") -> PtDeviceCategory.FIREWALL
             t.contains("cloud") || t.contains("wan") -> PtDeviceCategory.CLOUD
             t.contains("hub") || t.contains("repeater") -> PtDeviceCategory.HUB
             t.contains("printer") -> PtDeviceCategory.PRINTER
             t.contains("phone") -> PtDeviceCategory.IP_PHONE
+            t == "tv" || t.contains("smart tv") || m.startsWith("tv") -> PtDeviceCategory.TV
+            t.contains("webcam") || t.contains("camera") || m.contains("webcam") || m.contains("camera") -> PtDeviceCategory.CAMERA
+            t.contains("iot") || m.contains("mcu-pt") || m.contains("sbc-pt") || m.contains("iot") ||
+                t.contains("sensor") || t.contains("thermostat") || t.contains("actuator") ||
+                t.contains("smart lamp") || t.contains("solar panel") || t.contains("wind turbine") ||
+                t.contains("power meter") || t.contains("motion detector") || t.contains("smoke detector") ||
+                t.contains("siren") || t.contains("water drain") || t.contains("rfid") || t.contains("plc") -> PtDeviceCategory.IOT
             else -> PtDeviceCategory.OTHER
         }
     }

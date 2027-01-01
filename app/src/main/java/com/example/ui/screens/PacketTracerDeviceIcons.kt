@@ -16,6 +16,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.example.packettracer.PingEngine
 import com.example.packettracer.PtDevice
 import com.example.packettracer.PtDeviceCategory
 import kotlin.math.cos
@@ -23,7 +24,21 @@ import kotlin.math.sin
 
 /** Shared screen-space radius for device icons, link clearances, and labels. */
 internal fun deviceIconRadius(scale: Float, denseMap: Boolean = false): Float =
-    28f * scale.coerceIn(if (denseMap) 0.48f else 0.75f, 2.2f)
+    28f * scale.coerceIn(if (denseMap) 0.34f else 0.72f, 2.2f)
+
+private fun PtDevice.isWallMountNode(): Boolean =
+    category == PtDeviceCategory.WALL_MOUNT ||
+        "${rawType} ${model.orEmpty()} $name".contains("wall mount", ignoreCase = true)
+
+private fun PtDevice.isPowerStripNode(): Boolean =
+    category == PtDeviceCategory.POWER_PDU ||
+        "${rawType} ${model.orEmpty()}".contains("power distribution", ignoreCase = true)
+
+/** Effective screen-space radius for a specific device (passive cabling nodes draw smaller so they recede visually). */
+internal fun deviceEffectiveRadius(dev: PtDevice, scale: Float, denseMap: Boolean = false): Float {
+    val base = deviceIconRadius(scale, denseMap)
+    return if (PingEngine.isPassiveWiring(dev)) base * 0.62f else base
+}
 
 /** Approximate screen-space half-width/height of a drawn device icon for safe label placement. */
 internal fun deviceIconHalfExtent(category: PtDeviceCategory, r: Float): Pair<Float, Float> = when (category) {
@@ -42,8 +57,26 @@ internal fun deviceIconHalfExtent(category: PtDeviceCategory, r: Float): Pair<Fl
     PtDeviceCategory.TABLET -> (r * 0.95f) to (r * 1.05f)
     PtDeviceCategory.SMARTPHONE -> (r * 0.65f) to (r * 1.02f)
     PtDeviceCategory.MODEM -> (r * 1.15f) to (r * 0.72f)
+    PtDeviceCategory.PATCH_PANEL -> (r * 0.95f) to (r * 0.5f)
+    PtDeviceCategory.WALL_MOUNT -> (r * 0.65f) to (r * 0.62f)
+    PtDeviceCategory.POWER_PDU -> (r * 1.25f) to (r * 0.55f)
+    PtDeviceCategory.MEDIA_CONVERTER -> (r * 1.0f) to (r * 0.65f)
+    PtDeviceCategory.TV -> (r * 1.22f) to (r * 0.92f)
+    PtDeviceCategory.CAMERA -> (r * 0.92f) to (r * 0.92f)
+    PtDeviceCategory.CELL_TOWER -> (r * 0.9f) to (r * 1.2f)
+    PtDeviceCategory.CONTROLLER -> (r * 1.18f) to (r * 0.95f)
+    PtDeviceCategory.IOT -> (r * 0.88f) to (r * 0.88f)
     PtDeviceCategory.OTHER -> (r * 1.05f) to (r * 0.85f)
 }
+
+internal fun deviceVisualHalfExtent(dev: PtDevice, r: Float): Pair<Float, Float> =
+    if (PingEngine.isPassiveWiring(dev)) {
+        when {
+            dev.isWallMountNode() -> (r * 0.68f) to (r * 0.62f)
+            dev.isPowerStripNode() -> (r * 1.18f) to (r * 0.52f)
+            else -> (r * 0.9f) to (r * 0.5f)
+        }
+    } else deviceIconHalfExtent(dev.category, r)
 
 internal fun DrawScope.drawEnhancedPtDeviceIcon(
     dev: PtDevice,
@@ -51,6 +84,24 @@ internal fun DrawScope.drawEnhancedPtDeviceIcon(
     r: Float,
     dimAlpha: Float
 ) {
+    drawEnhancedPtDeviceIconCore(dev, center, r, dimAlpha, includePowerBadge = true)
+}
+
+internal fun DrawScope.drawEnhancedPtDeviceIconCore(
+    dev: PtDevice,
+    center: Offset,
+    r: Float,
+    dimAlpha: Float,
+    includePowerBadge: Boolean
+) {
+    if (PingEngine.isPassiveWiring(dev)) {
+        when {
+            dev.isWallMountNode() -> drawWallMountIcon(center, r, dimAlpha)
+            dev.isPowerStripNode() -> drawPowerDistributionIcon(center, r, dimAlpha)
+            else -> drawPassiveCablingIcon(center, r, dimAlpha)
+        }
+        return
+    }
     // Soft ground shadow for crisp 3D elevation on canvas
     val (hw, hh) = deviceIconHalfExtent(dev.category, r)
     drawOval(
@@ -77,15 +128,29 @@ internal fun DrawScope.drawEnhancedPtDeviceIcon(
         PtDeviceCategory.TABLET -> drawCiscoTabletIcon(center, r, dimAlpha)
         PtDeviceCategory.SMARTPHONE -> drawCiscoSmartphoneIcon(center, r, dimAlpha)
         PtDeviceCategory.MODEM -> drawCiscoModemIcon(center, r, dimAlpha)
+        PtDeviceCategory.PATCH_PANEL -> drawPassiveCablingIcon(center, r, dimAlpha)
+        PtDeviceCategory.WALL_MOUNT -> drawWallMountIcon(center, r, dimAlpha)
+        PtDeviceCategory.POWER_PDU -> drawPowerDistributionIcon(center, r, dimAlpha)
+        PtDeviceCategory.MEDIA_CONVERTER -> drawMediaConverterIcon(center, r, dimAlpha)
+        PtDeviceCategory.TV -> drawSmartTvIcon(center, r, dimAlpha)
+        PtDeviceCategory.CAMERA -> drawIpCameraIcon(center, r, dimAlpha)
+        PtDeviceCategory.CELL_TOWER -> drawCellTowerIcon(center, r, dimAlpha)
+        PtDeviceCategory.CONTROLLER -> drawControllerIcon(center, r, dimAlpha)
+        PtDeviceCategory.IOT -> drawIotNodeIcon(center, r, dimAlpha)
         PtDeviceCategory.OTHER -> drawGenericCiscoIcon(center, r, dimAlpha)
     }
 
-    // Power-off indicator dot if device is powered down
-    if (!dev.isPoweredOn) {
-        val badgeCenter = Offset(center.x + hw * 0.78f, center.y - hh * 0.65f)
-        drawCircle(Color.White, radius = r * 0.28f, center = badgeCenter)
-        drawCircle(Color(0xFFDC2626), radius = r * 0.21f, center = badgeCenter)
+    if (includePowerBadge && !dev.isPoweredOn) {
+        drawDevicePowerOffBadge(dev, center, r)
     }
+}
+
+internal fun DrawScope.drawDevicePowerOffBadge(dev: PtDevice, center: Offset, r: Float) {
+    if (PingEngine.isPassiveWiring(dev)) return
+    val (hw, hh) = deviceIconHalfExtent(dev.category, r)
+    val badgeCenter = Offset(center.x + hw * 0.78f, center.y - hh * 0.65f)
+    drawCircle(Color.White, radius = r * 0.28f, center = badgeCenter)
+    drawCircle(Color(0xFFDC2626), radius = r * 0.21f, center = badgeCenter)
 }
 
 /** Classic Cisco 3D cylindrical router with crisp opposing arrows on top cap. */
@@ -687,6 +752,196 @@ private fun DrawScope.drawGenericCiscoIcon(c: Offset, r: Float, alpha: Float) {
     val tl = Offset(c.x - r, c.y - r * 0.72f)
     drawRoundRect(Color(0xFF64748B).copy(alpha = alpha), tl, Size(r * 2f, r * 1.44f), CornerRadius(r * 0.24f, r * 0.24f))
     drawCircle(Color.White.copy(alpha = alpha), radius = r * 0.28f, center = c)
+}
+
+/** Compact, muted jack-strip glyph for passive Patch Panels & Wall Mounts so they never overwhelm active gear. */
+private fun DrawScope.drawPassiveCablingIcon(c: Offset, r: Float, alpha: Float) {
+    val w = r * 1.56f
+    val h = r * 0.92f
+    val tl = Offset(c.x - w / 2f, c.y - h / 2f)
+    drawRoundRect(
+        color = Color(0xFFCBD5E1).copy(alpha = alpha * 0.9f),
+        topLeft = tl,
+        size = Size(w, h),
+        cornerRadius = CornerRadius(r * 0.18f, r * 0.18f)
+    )
+    drawRoundRect(
+        color = Color(0xFF64748B).copy(alpha = alpha * 0.85f),
+        topLeft = tl,
+        size = Size(w, h),
+        cornerRadius = CornerRadius(r * 0.18f, r * 0.18f),
+        style = Stroke(width = maxOf(0.9f, r * 0.06f))
+    )
+    val portCount = 4
+    val gap = w * 0.07f
+    val portW = (w - gap * (portCount + 1)) / portCount
+    val portH = h * 0.42f
+    val portY = c.y - portH / 2f
+    for (i in 0 until portCount) {
+        val px = tl.x + gap + i * (portW + gap)
+        drawRoundRect(
+            color = Color(0xFF475569).copy(alpha = alpha * 0.85f),
+            topLeft = Offset(px, portY),
+            size = Size(portW, portH),
+            cornerRadius = CornerRadius(1.2f, 1.2f)
+        )
+    }
+}
+
+/** Compact wall-plate dual-jack icon for Wall Mount outlets. */
+private fun DrawScope.drawWallMountIcon(c: Offset, r: Float, alpha: Float) {
+    val w = r * 1.26f
+    val h = r * 1.18f
+    val tl = Offset(c.x - w / 2f, c.y - h / 2f)
+    drawRoundRect(Color(0xFFE2E8F0).copy(alpha = alpha * 0.94f), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f))
+    drawRoundRect(Color(0xFF64748B).copy(alpha = alpha * 0.85f), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f), style = Stroke(width = maxOf(0.9f, r * 0.06f)))
+    val jackW = w * 0.24f
+    val jackH = h * 0.34f
+    drawRoundRect(Color(0xFF334155).copy(alpha = alpha * 0.85f), Offset(c.x - jackW - w * 0.06f, c.y - jackH / 2f), Size(jackW, jackH), CornerRadius(1.4f, 1.4f))
+    drawRoundRect(Color(0xFF334155).copy(alpha = alpha * 0.85f), Offset(c.x + w * 0.06f, c.y - jackH / 2f), Size(jackW, jackH), CornerRadius(1.4f, 1.4f))
+    drawCircle(Color(0xFF64748B).copy(alpha = alpha * 0.7f), radius = maxOf(0.9f, r * 0.05f), center = Offset(c.x, tl.y + h * 0.16f))
+    drawCircle(Color(0xFF64748B).copy(alpha = alpha * 0.7f), radius = maxOf(0.9f, r * 0.05f), center = Offset(c.x, tl.y + h * 0.84f))
+}
+
+/** Rack-mounted Power Distribution Unit (PDU) bar with outlets & power LED. */
+private fun DrawScope.drawPowerDistributionIcon(c: Offset, r: Float, alpha: Float) {
+    val w = r * 2.3f
+    val h = r * 0.86f
+    val tl = Offset(c.x - w / 2f, c.y - h / 2f)
+    drawRoundRect(Color(0xFF1E293B).copy(alpha = alpha), tl, Size(w, h), CornerRadius(r * 0.16f, r * 0.16f))
+    drawRoundRect(Color(0xFF475569).copy(alpha = alpha), tl, Size(w, h), CornerRadius(r * 0.16f, r * 0.16f), style = Stroke(width = 1.2f))
+    // 4 outlet receptacles
+    val slotW = w * 0.11f
+    val slotH = h * 0.44f
+    for (i in 0..3) {
+        val ox = tl.x + w * (0.14f + i * 0.18f)
+        drawRoundRect(Color(0xFF0F172A).copy(alpha = alpha), Offset(ox, c.y - slotH / 2f), Size(slotW, slotH), CornerRadius(1.5f, 1.5f))
+        drawCircle(Color(0xFF94A3B8).copy(alpha = alpha), radius = maxOf(1f, r * 0.045f), center = Offset(ox + slotW / 2f, c.y))
+    }
+    // Amber/green status LEDs
+    drawCircle(Color(0xFF22C55E).copy(alpha = alpha), radius = maxOf(1.6f, r * 0.08f), center = Offset(tl.x + w * 0.89f, c.y))
+}
+
+/** Compact Copper/Fiber media converter or coaxial splitter bridge. */
+private fun DrawScope.drawMediaConverterIcon(c: Offset, r: Float, alpha: Float) {
+    val w = r * 1.85f
+    val h = r * 1.08f
+    val tl = Offset(c.x - w / 2f, c.y - h / 2f)
+    drawRoundRect(Color(0xFF0F766E).copy(alpha = alpha), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f))
+    drawRoundRect(Color(0xFF0F172A).copy(alpha = 0.55f * alpha), tl, Size(w, h), CornerRadius(r * 0.2f, r * 0.2f), style = Stroke(width = 1.2f))
+    drawArrowLine(Offset(c.x - w * 0.34f, c.y - h * 0.12f), Offset(c.x + w * 0.34f, c.y - h * 0.12f), Color.White.copy(alpha = alpha), maxOf(1.3f, r * 0.08f), r * 0.14f)
+    drawCircle(Color(0xFFF59E0B).copy(alpha = alpha), radius = maxOf(1.6f, r * 0.08f), center = Offset(c.x - w * 0.24f, c.y + h * 0.24f))
+    drawCircle(Color(0xFF4ADE80).copy(alpha = alpha), radius = maxOf(1.6f, r * 0.08f), center = Offset(c.x + w * 0.24f, c.y + h * 0.24f))
+}
+
+/** Sleek Smart TV / display icon. */
+private fun DrawScope.drawSmartTvIcon(c: Offset, r: Float, alpha: Float) {
+    val w = r * 2.2f
+    val h = r * 1.28f
+    val tl = Offset(c.x - w / 2f, c.y - h * 0.62f)
+    drawRoundRect(Color(0xFF0F172A).copy(alpha = alpha), tl, Size(w, h), CornerRadius(r * 0.12f, r * 0.12f))
+    val pad = maxOf(2.2f, r * 0.12f)
+    drawRoundRect(
+        Brush.linearGradient(listOf(Color(0xFF38BDF8).copy(alpha = alpha), Color(0xFF4F46E5).copy(alpha = alpha)), tl, tl + Offset(w, h)),
+        tl + Offset(pad, pad),
+        Size(w - pad * 2f, h - pad * 2f),
+        CornerRadius(r * 0.06f, r * 0.06f)
+    )
+    val baseY = tl.y + h
+    drawLine(Color(0xFF334155).copy(alpha = alpha), Offset(c.x, baseY), Offset(c.x, baseY + r * 0.28f), strokeWidth = maxOf(2.2f, r * 0.13f))
+    drawLine(Color(0xFF334155).copy(alpha = alpha), Offset(c.x - r * 0.56f, baseY + r * 0.28f), Offset(c.x + r * 0.56f, baseY + r * 0.28f), strokeWidth = maxOf(2.2f, r * 0.12f), cap = StrokeCap.Round)
+}
+
+/** Security IP camera / webcam icon. */
+private fun DrawScope.drawIpCameraIcon(c: Offset, r: Float, alpha: Float) {
+    // Dome/camera body
+    drawCircle(Color(0xFF334155).copy(alpha = alpha), radius = r * 0.72f, center = Offset(c.x, c.y - r * 0.08f))
+    drawCircle(Color(0xFFE2E8F0).copy(alpha = alpha), radius = r * 0.54f, center = Offset(c.x, c.y - r * 0.08f))
+    drawCircle(Color(0xFF0F172A).copy(alpha = alpha), radius = r * 0.34f, center = Offset(c.x, c.y - r * 0.08f))
+    drawCircle(Color(0xFF38BDF8).copy(alpha = alpha), radius = r * 0.14f, center = Offset(c.x - r * 0.09f, c.y - r * 0.17f))
+    drawCircle(Color(0xFFEF4444).copy(alpha = alpha), radius = maxOf(1.6f, r * 0.085f), center = Offset(c.x + r * 0.44f, c.y - r * 0.48f))
+    // Base bracket
+    drawRoundRect(Color(0xFF475569).copy(alpha = alpha), Offset(c.x - r * 0.52f, c.y + r * 0.62f), Size(r * 1.04f, r * 0.26f), CornerRadius(r * 0.1f, r * 0.1f))
+}
+
+/** Cellular tower with radiating signal arcs. */
+private fun DrawScope.drawCellTowerIcon(c: Offset, r: Float, alpha: Float) {
+    val top = Offset(c.x, c.y - r * 0.85f)
+    val bl = Offset(c.x - r * 0.62f, c.y + r * 0.96f)
+    val br = Offset(c.x + r * 0.62f, c.y + r * 0.96f)
+    val towerColor = Color(0xFF334155).copy(alpha = alpha)
+    drawLine(towerColor, top, bl, strokeWidth = maxOf(2f, r * 0.1f), cap = StrokeCap.Round)
+    drawLine(towerColor, top, br, strokeWidth = maxOf(2f, r * 0.1f), cap = StrokeCap.Round)
+    drawLine(towerColor, Offset(c.x - r * 0.3f, c.y + r * 0.05f), Offset(c.x + r * 0.3f, c.y + r * 0.05f), strokeWidth = maxOf(1.5f, r * 0.08f))
+    drawLine(towerColor, Offset(c.x - r * 0.46f, c.y + r * 0.5f), Offset(c.x + r * 0.46f, c.y + r * 0.5f), strokeWidth = maxOf(1.5f, r * 0.08f))
+    drawCircle(Color(0xFF0284C7).copy(alpha = alpha), radius = r * 0.16f, center = top)
+    for (ring in 1..2) {
+        val sr = r * (0.28f + ring * 0.22f)
+        drawArc(
+            color = Color(0xFF0EA5E9).copy(alpha = (0.85f - ring * 0.22f) * alpha),
+            startAngle = 140f,
+            sweepAngle = 70f,
+            useCenter = false,
+            topLeft = Offset(top.x - sr, top.y - sr),
+            size = Size(sr * 2f, sr * 2f),
+            style = Stroke(width = maxOf(1.4f, r * 0.08f), cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = Color(0xFF0EA5E9).copy(alpha = (0.85f - ring * 0.22f) * alpha),
+            startAngle = -30f,
+            sweepAngle = 70f,
+            useCenter = false,
+            topLeft = Offset(top.x - sr, top.y - sr),
+            size = Size(sr * 2f, sr * 2f),
+            style = Stroke(width = maxOf(1.4f, r * 0.08f), cap = StrokeCap.Round)
+        )
+    }
+}
+
+/** SDN Network Controller / Home Gateway appliance with connected node emblem. */
+private fun DrawScope.drawControllerIcon(c: Offset, r: Float, alpha: Float) {
+    val w = r * 2.1f
+    val h = r * 1.48f
+    val tl = Offset(c.x - w / 2f, c.y - h / 2f)
+    drawRoundRect(
+        Brush.verticalGradient(listOf(Color(0xFF4F46E5).copy(alpha = alpha), Color(0xFF312E81).copy(alpha = alpha)), tl.y, tl.y + h),
+        tl, Size(w, h), CornerRadius(r * 0.26f, r * 0.26f)
+    )
+    drawRoundRect(Color(0xFF1E1B4B).copy(alpha = 0.6f * alpha), tl, Size(w, h), CornerRadius(r * 0.26f, r * 0.26f), style = Stroke(width = 1.4f))
+    val hub = Offset(c.x, c.y - r * 0.08f)
+    val n1 = Offset(c.x - r * 0.48f, c.y + r * 0.26f)
+    val n2 = Offset(c.x + r * 0.48f, c.y + r * 0.26f)
+    val n3 = Offset(c.x, c.y - r * 0.42f)
+    val white = Color.White.copy(alpha = alpha)
+    drawLine(white.copy(alpha = 0.8f * alpha), hub, n1, strokeWidth = maxOf(1.4f, r * 0.07f))
+    drawLine(white.copy(alpha = 0.8f * alpha), hub, n2, strokeWidth = maxOf(1.4f, r * 0.07f))
+    drawLine(white.copy(alpha = 0.8f * alpha), hub, n3, strokeWidth = maxOf(1.4f, r * 0.07f))
+    drawCircle(Color(0xFF38BDF8).copy(alpha = alpha), radius = r * 0.16f, center = hub)
+    drawCircle(white, radius = r * 0.12f, center = n1)
+    drawCircle(white, radius = r * 0.12f, center = n2)
+    drawCircle(white, radius = r * 0.12f, center = n3)
+}
+
+/** Smart IoT node / sensor / MCU board icon with glowing green core & pins. */
+private fun DrawScope.drawIotNodeIcon(c: Offset, r: Float, alpha: Float) {
+    val s = r * 1.46f
+    val tl = Offset(c.x - s / 2f, c.y - s / 2f)
+    val pinColor = Color(0xFF64748B).copy(alpha = alpha)
+    val pinW = maxOf(1.6f, r * 0.11f)
+    for (i in -1..1) {
+        val off = i * r * 0.38f
+        drawLine(pinColor, Offset(c.x + off, tl.y - r * 0.22f), Offset(c.x + off, tl.y + r * 0.05f), strokeWidth = pinW, cap = StrokeCap.Round)
+        drawLine(pinColor, Offset(c.x + off, tl.y + s - r * 0.05f), Offset(c.x + off, tl.y + s + r * 0.22f), strokeWidth = pinW, cap = StrokeCap.Round)
+        drawLine(pinColor, Offset(tl.x - r * 0.22f, c.y + off), Offset(tl.x + r * 0.05f, c.y + off), strokeWidth = pinW, cap = StrokeCap.Round)
+        drawLine(pinColor, Offset(tl.x + s - r * 0.05f, c.y + off), Offset(tl.x + s + r * 0.22f, c.y + off), strokeWidth = pinW, cap = StrokeCap.Round)
+    }
+    drawRoundRect(
+        Brush.verticalGradient(listOf(Color(0xFF10B981).copy(alpha = alpha), Color(0xFF047857).copy(alpha = alpha)), tl.y, tl.y + s),
+        tl, Size(s, s), CornerRadius(r * 0.24f, r * 0.24f)
+    )
+    drawRoundRect(Color(0xFF064E3B).copy(alpha = 0.6f * alpha), tl, Size(s, s), CornerRadius(r * 0.24f, r * 0.24f), style = Stroke(width = 1.2f))
+    drawCircle(Color.White.copy(alpha = 0.9f * alpha), radius = r * 0.28f, center = c)
+    drawCircle(Color(0xFF059669).copy(alpha = alpha), radius = r * 0.14f, center = c)
 }
 
 private fun DrawScope.drawArrowLine(

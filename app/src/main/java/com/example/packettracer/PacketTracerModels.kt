@@ -18,6 +18,15 @@ enum class PtDeviceCategory(val displayLabel: String) {
     TABLET("Tablet"),
     SMARTPHONE("Smartphone"),
     MODEM("Modem"),
+    PATCH_PANEL("Patch Panel"),
+    WALL_MOUNT("Wall Mount"),
+    POWER_PDU("Power PDU"),
+    MEDIA_CONVERTER("Media Converter"),
+    TV("TV"),
+    CAMERA("Camera"),
+    CELL_TOWER("Cell Tower"),
+    CONTROLLER("Controller"),
+    IOT("IoT Device"),
     OTHER("Device")
 }
 
@@ -60,7 +69,12 @@ data class PtInterface(
     val isSvi: Boolean = false,
     val isSubinterface: Boolean = false,
     val parentInterfaceName: String? = null,
-    val voiceVlan: Int? = null
+    val voiceVlan: Int? = null,
+    val ipv6Address: String? = null,
+    val ipv6PrefixLength: Int? = null,
+    val ipv6LinkLocal: String? = null,
+    val ipv6Gateway: String? = null,
+    val ipv6AutoConfig: Boolean = false
 )
 
 data class PtVlan(
@@ -73,6 +87,11 @@ data class PtStaticRoute(
     val mask: String,
     val nextHop: String?,
     val exitInterface: String?
+)
+
+data class PtWlcWlan(
+    val ssid: String,
+    val vlanId: Int = 0
 )
 
 data class PtDevice(
@@ -93,8 +112,25 @@ data class PtDevice(
     val staticRoutes: List<PtStaticRoute>,
     val hasIpRouting: Boolean,
     val dynamicRoutingProtocols: List<String>,
-    val hasNat: Boolean
-)
+    val hasNat: Boolean,
+    val wlcWlans: List<PtWlcWlan> = emptyList(),
+    val ssids: List<String> = emptyList()
+) {
+    fun isPowerRack(): Boolean =
+        category == PtDeviceCategory.POWER_PDU ||
+            rawType.contains("Power Distribution", ignoreCase = true) ||
+            name.startsWith("Power Distribution", ignoreCase = true)
+
+    fun isPassiveCabling(): Boolean =
+        category == PtDeviceCategory.PATCH_PANEL ||
+            category == PtDeviceCategory.WALL_MOUNT ||
+            rawType.contains("patch panel", ignoreCase = true) ||
+            rawType.contains("wall mount", ignoreCase = true) ||
+            model.orEmpty().contains("patch panel", ignoreCase = true) ||
+            model.orEmpty().contains("wall mount", ignoreCase = true) ||
+            name.startsWith("Patch Panel", ignoreCase = true) ||
+            name.startsWith("Wall Mount", ignoreCase = true)
+}
 
 data class PtLink(
     val index: Int,
@@ -150,6 +186,10 @@ data class PtDocument(
             lower.startsWith("gigabitethernet") -> "Gi" + portName.substring(15)
             lower.startsWith("fastethernet") -> "Fa" + portName.substring(12)
             lower.startsWith("tengigabitethernet") -> "Te" + portName.substring(18)
+            lower.startsWith("management") -> "Mgmt" + portName.substring(10)
+            lower.startsWith("bluetooth") -> "BT" + portName.substring(9)
+            lower.startsWith("cellular") -> "Cell" + portName.substring(8)
+            lower.startsWith("coaxial") -> "Coax" + portName.substring(7)
             lower.startsWith("ethernet") -> "Eth" + portName.substring(8)
             lower.startsWith("serial") -> "Se" + portName.substring(6)
             lower.startsWith("console") -> "Con0"

@@ -254,7 +254,7 @@ fun PacketTracerViewerDialog(
                                 }
                             }
 
-                            // Read-Only / Read & Write mode bar
+                            // Compact Read-Only / Read & Write mode bar (gives maximum vertical space to the map)
                             Surface(
                                 color = if (writeMode) Color(0xFFEFF6FF) else Color(0xFFF8FAFC),
                                 modifier = Modifier.fillMaxWidth()
@@ -262,7 +262,7 @@ fun PacketTracerViewerDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        .padding(horizontal = 12.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -270,28 +270,21 @@ fun PacketTracerViewerDialog(
                                         imageVector = if (writeMode) Icons.Rounded.Edit else Icons.Rounded.Lock,
                                         contentDescription = null,
                                         tint = if (writeMode) Color(0xFF1D4ED8) else Color(0xFF0E8A5F),
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (writeMode) "Read / Write Mode" else "Read-Only Mode",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFF0F172A),
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = if (writeMode) {
-                                                "Tap any device -> CLI tab to configure. Original file stays untouched."
-                                            } else {
-                                                "Config edits locked. Toggle ON to run configure commands."
-                                            },
-                                            fontSize = 10.5.sp,
-                                            color = Color(0xFF475569),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Text(
+                                        text = if (writeMode) {
+                                            "Read / Write · Tap device → CLI"
+                                        } else {
+                                            "Read-Only Mode"
+                                        },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (writeMode) Color(0xFF1E3A8A) else Color(0xFF334155),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     if (hasEdits) {
                                         TextButton(
                                             onClick = {
@@ -300,7 +293,7 @@ fun PacketTracerViewerDialog(
                                                 notifyCliChanged()
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp).testTag("pt_viewer_reset_edits"),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
                                             Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                                             Spacer(Modifier.width(3.dp))
@@ -324,7 +317,7 @@ fun PacketTracerViewerDialog(
                                                 }
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp).testTag("pt_viewer_save_copy"),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
                                             Icon(Icons.Rounded.SaveAs, contentDescription = null, modifier = Modifier.size(15.dp))
                                             Spacer(Modifier.width(4.dp))

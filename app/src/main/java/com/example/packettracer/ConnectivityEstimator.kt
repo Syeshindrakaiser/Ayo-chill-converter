@@ -366,7 +366,7 @@ object ConnectivityEstimator {
                     PtDeviceCategory.HUB,
                     PtDeviceCategory.ACCESS_POINT,
                     PtDeviceCategory.IP_PHONE
-                )
+                ) || PingEngine.isPassiveWiring(d)
                 if (next == goal || isL2) {
                     queue.add(p + next)
                 }

@@ -165,9 +165,15 @@ fun PacketTracerDeviceSheet(
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = when (device.category) {
-                            PtDeviceCategory.SERVER -> Color(0xFF334155)
-                            PtDeviceCategory.SWITCH, PtDeviceCategory.MULTILAYER_SWITCH -> Color(0xFF1D4ED8)
+                            PtDeviceCategory.FIREWALL -> Color(0xFFDC2626)
+                            PtDeviceCategory.SERVER -> Color(0xFF7C3AED)
+                            PtDeviceCategory.MULTILAYER_SWITCH -> Color(0xFF0D9488)
+                            PtDeviceCategory.SWITCH -> Color(0xFF1D4ED8)
                             PtDeviceCategory.WLC -> Color(0xFF0891B2)
+                            PtDeviceCategory.CONTROLLER -> Color(0xFF4F46E5)
+                            PtDeviceCategory.IOT -> Color(0xFF059669)
+                            PtDeviceCategory.MEDIA_CONVERTER -> Color(0xFF0F766E)
+                            PtDeviceCategory.PATCH_PANEL, PtDeviceCategory.WALL_MOUNT, PtDeviceCategory.POWER_PDU -> Color(0xFF64748B)
                             else -> Color(0xFF0284C7)
                         },
                         modifier = Modifier.size(22.dp)

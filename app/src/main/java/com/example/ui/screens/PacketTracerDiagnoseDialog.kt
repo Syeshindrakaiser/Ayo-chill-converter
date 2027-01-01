@@ -242,9 +242,9 @@ fun PacketTracerDiagnoseDialog(
                             )
                             Text(
                                 text = if (bestEffort && bypassedCount > 0) {
-                                    "Bypassing $bypassedCount remaining unsimulated line(s) (e.g. BGP, PBR, VRF)."
+                                    "Bypassing $bypassedCount remaining unsimulated line(s) (e.g. PBR, VRF)."
                                 } else {
-                                    "Skip remaining unsimulated lines (e.g. BGP, PBR, QoS, VRF) instead of halting."
+                                    "Skip remaining unsimulated lines (e.g. PBR, QoS, VRF) instead of halting."
                                 },
                                 fontSize = 11.sp,
                                 color = if (bestEffort) Color(0xFF92400E) else Color(0xFF475569),
