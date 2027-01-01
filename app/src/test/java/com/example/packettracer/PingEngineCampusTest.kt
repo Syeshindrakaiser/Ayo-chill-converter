@@ -869,4 +869,59 @@ class PingEngineCampusTest {
         assertEquals(true, PingEngine.ping(manualCli.net, "PC-B1", "PC-B2", bestEffort = false).ok)
         assertEquals(true, PingEngine.ping(manualCli.net, "PC-A1", "PC-A2", bestEffort = false).ok)
     }
+
+    @Test
+    fun `static unconfigured devices do not offer Best-Effort Auto DHCP retry`() {
+        val staticBlankPc1 = PtDevice(
+            index = 0, name = "PC1", rawType = "Pc", model = "PC-PT", category = PtDeviceCategory.PC,
+            isPoweredOn = true, x = 0f, y = 0f,
+            interfaces = listOf(PtInterface("FastEthernet0", adminUp = true, dhcpEnabled = false)),
+            vlans = emptyList(), gateway = null, dnsServer = null, runningConfig = null, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val staticBlankPc2 = PtDevice(
+            index = 1, name = "PC2", rawType = "Pc", model = "PC-PT", category = PtDeviceCategory.PC,
+            isPoweredOn = true, x = 100f, y = 0f,
+            interfaces = listOf(PtInterface("FastEthernet0", adminUp = true, dhcpEnabled = false)),
+            vlans = emptyList(), gateway = null, dnsServer = null, runningConfig = null, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val sw = PtDevice(
+            index = 2, name = "SW1", rawType = "Switch", model = "2960-24TT", category = PtDeviceCategory.SWITCH,
+            isPoweredOn = true, x = 50f, y = 0f,
+            interfaces = listOf(
+                PtInterface("FastEthernet0/1", adminUp = true),
+                PtInterface("FastEthernet0/2", adminUp = true)
+            ),
+            vlans = emptyList(), gateway = null, dnsServer = null, runningConfig = null, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val doc = PtDocument(
+            fileName = "starter.pkt", ptVersion = "8.2.2", isActivity = false, sanitizedXml = "<PACKETTRACER5/>",
+            pipelineUsed = "Test", rawByteCount = 100, rawXmlCharCount = 100, strippedSections = emptyList(),
+            devices = listOf(staticBlankPc1, staticBlankPc2, sw),
+            links = listOf(
+                PtLink(0, 0, "FastEthernet0", 2, "FastEthernet0/1", PtCableType.STRAIGHT_THROUGH, true),
+                PtLink(1, 1, "FastEthernet0", 2, "FastEthernet0/2", PtCableType.STRAIGHT_THROUGH, true)
+            ),
+            notes = emptyList(), shapes = emptyList(), instructionPages = emptyList()
+        )
+        val staticEst = ConnectivityEstimator.estimate(doc, 0, 1, bestEffort = false)
+        assertEquals("NO_DEST_IP", staticEst.code)
+        assertFalse(
+            "Static unconfigured endpoint must not offer Best-Effort Auto DHCP button",
+            staticEst.supportsBestEffortRetry()
+        )
+
+        val dhcpBlankPc2 = staticBlankPc2.copy(
+            interfaces = listOf(PtInterface("FastEthernet0", adminUp = true, dhcpEnabled = true))
+        )
+        val dhcpDoc = doc.copy(devices = listOf(staticBlankPc1, dhcpBlankPc2, sw))
+        val dhcpEst = ConnectivityEstimator.estimate(dhcpDoc, 0, 1, bestEffort = false)
+        assertEquals("NO_DEST_IP", dhcpEst.code)
+        assertTrue(
+            "DHCP client without lease should offer Best-Effort Auto DHCP button",
+            dhcpEst.supportsBestEffortRetry()
+        )
+    }
 }

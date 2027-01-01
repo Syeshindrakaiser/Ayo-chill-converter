@@ -411,11 +411,7 @@ fun PingSimulationHud(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                val canTryBestEffort = onRetryBestEffort != null && (
-                    result.verdict == ConnectivityVerdict.CANNOT_DETERMINE ||
-                        result.code == "NO_IP" ||
-                        result.code == "NO_DEST_IP"
-                    )
+                val canTryBestEffort = onRetryBestEffort != null && result.supportsBestEffortRetry()
                 if (canTryBestEffort) {
                     FilledTonalButton(
                         onClick = onRetryBestEffort!!,
@@ -609,7 +605,7 @@ fun ConnectivityDiagnosticDialog(
                     }
                 }
 
-                val canUseBestEffort = result.code == "UNSUPPORTED" || result.code == "NO_IP" || result.code == "NO_DEST_IP"
+                val canUseBestEffort = result.supportsBestEffortRetry()
                 if (canUseBestEffort && onRetryBestEffort != null) {
                     Button(
                         onClick = {

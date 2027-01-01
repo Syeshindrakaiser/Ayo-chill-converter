@@ -891,12 +891,7 @@ fun PacketTracerTopologyCanvas(
                         onReplay = onReplayPing,
                         onCycleSpeed = onCyclePingSpeed,
                         onInspectDetails = { diagnosticDialogResult = connectivityResult },
-                        onRetryBestEffort = if (!bestEffort && (
-                                connectivityResult.verdict == ConnectivityVerdict.CANNOT_DETERMINE ||
-                                    connectivityResult.code == "NO_IP" ||
-                                    connectivityResult.code == "NO_DEST_IP"
-                                )
-                        ) {
+                        onRetryBestEffort = if (!bestEffort && connectivityResult.supportsBestEffortRetry()) {
                             {
                                 onToggleBestEffort(true)
                                 onRetryBestEffort?.invoke()

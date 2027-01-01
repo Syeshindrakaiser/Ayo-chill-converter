@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -146,6 +148,14 @@ fun PacketTracerDiagnoseDialog(
     val issues = diagnoseState?.first ?: emptyList()
     val bypassedCount = diagnoseState?.second ?: 0
     val isLoadingDiagnose = cli == null || diagnoseState == null
+    val isUnconfiguredNetwork = remember(activeNet, rev) {
+        val current = activeNet ?: return@remember false
+        current.devices.isNotEmpty() && current.devices.none { d ->
+            !d.ip.isNullOrBlank() ||
+                d.dhcp ||
+                d.config.any { it.trim().startsWith("ip address ", ignoreCase = true) }
+        }
+    }
     val pkaCount = remember(issues) { issues.count { it.source == "PKA" } }
     val appCount = remember(issues) { issues.count { it.source != "PKA" } }
 
@@ -402,23 +412,33 @@ fun PacketTracerDiagnoseDialog(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
-                            Icons.Rounded.CheckCircle,
+                            if (isUnconfiguredNetwork) Icons.Rounded.Info else Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = Color(0xFF0E8A5F),
+                            tint = if (isUnconfiguredNetwork) Color(0xFFB45309) else Color(0xFF0E8A5F),
                             modifier = Modifier.size(48.dp)
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "No configuration problems found",
+                            if (isUnconfiguredNetwork) {
+                                "Unconfigured lab — no IP addresses set"
+                            } else {
+                                "No configuration problems found"
+                            },
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
-                            color = Color(0xFF0F172A)
+                            color = Color(0xFF0F172A),
+                            textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "All checks in pingEngine v2 diagnose passed for ${doc.devices.size} devices.",
+                            if (isUnconfiguredNetwork) {
+                                "None of the ${doc.devices.size} devices have IP addresses or DHCP enabled yet, so pings cannot run. Configure IPs in Packet Tracer or toggle Read / Write to edit."
+                            } else {
+                                "All checks in pingEngine v2 diagnose passed for ${doc.devices.size} devices."
+                            },
                             fontSize = 12.5.sp,
-                            color = Color(0xFF475569)
+                            color = Color(0xFF475569),
+                            textAlign = TextAlign.Center
                         )
                     }
                 } else {
@@ -443,10 +463,12 @@ fun PacketTracerDiagnoseDialog(
                         }
                         if (issues.isEmpty()) {
                             item(key = "no_issues_after_fix") {
+                                val pingStillFailing = fixedPingResult?.ok == false
+                                val showWarning = isUnconfiguredNetwork || pingStillFailing
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFFDFF5EC),
-                                    border = BorderStroke(1.dp, Color(0xFF86EFAC))
+                                    color = if (showWarning) Color(0xFFFEF3C7) else Color(0xFFDFF5EC),
+                                    border = BorderStroke(1.dp, if (showWarning) Color(0xFFF59E0B) else Color(0xFF86EFAC))
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -456,16 +478,23 @@ fun PacketTracerDiagnoseDialog(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
-                                            Icons.Rounded.CheckCircle,
+                                            if (showWarning) Icons.Rounded.Info else Icons.Rounded.CheckCircle,
                                             contentDescription = null,
-                                            tint = Color(0xFF0E8A5F),
+                                            tint = if (showWarning) Color(0xFFB45309) else Color(0xFF0E8A5F),
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Text(
-                                            "No configuration problems remain on the in-memory fixed copy.",
+                                            text = when {
+                                                isUnconfiguredNetwork ->
+                                                    "Ports were updated in memory, but this starter lab still has no IP addresses configured. Static IPs or DHCP must be configured manually."
+                                                pingStillFailing ->
+                                                    "No auto-fixable configuration conflicts remain, though ${pingPair?.first} > ${pingPair?.second} still stops (${fixedPingResult?.code?.ifBlank { "FAIL" }})."
+                                                else ->
+                                                    "No configuration problems remain on the in-memory fixed copy."
+                                            },
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFF065F46)
+                                            color = if (showWarning) Color(0xFF92400E) else Color(0xFF065F46)
                                         )
                                     }
                                 }

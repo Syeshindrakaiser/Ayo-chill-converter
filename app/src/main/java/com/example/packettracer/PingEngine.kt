@@ -1815,7 +1815,7 @@ object PingEngine {
                         if (dhcpTarget) "IP Phone has no saved DHCP lease in the file." else "IP Phone has no IP configured.",
                         "Enable Best-Effort mode or configure switchport voice vlan + DHCP pool for the IP Phone."
                     )
-                    target?.isAccessPoint == true -> res(
+                    target?.isAccessPoint == true && !dhcpTarget -> res(
                         false, "PKA", "NO_DEST_IP", to,
                         "$to has no management IP",
                         "Access Point has no static or DHCP IP.",
@@ -1849,7 +1849,7 @@ object PingEngine {
                         "IP Phone has no saved DHCP lease in the file.",
                         "Enable Best-Effort mode or configure switchport voice vlan + DHCP pool for $fromName."
                     )
-                    from.isAccessPoint -> res(
+                    from.isAccessPoint && !from.isDhcpClient -> res(
                         false, "PKA", "NO_IP", fromName,
                         "$fromName has no management IP",
                         "IP or mask is empty on this Access Point.",

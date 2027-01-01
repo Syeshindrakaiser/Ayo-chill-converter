@@ -66,7 +66,12 @@ data class ConnectivityResult(
     val device: String = "",
     val line: String = "",
     val bypassedLines: List<String> = emptyList()
-)
+) {
+    fun supportsBestEffortRetry(): Boolean =
+        code == "UNSUPPORTED" ||
+            ((code == "NO_IP" || code == "NO_DEST_IP") &&
+                howToFix.contains("Best-Effort", ignoreCase = true))
+}
 
 /**
  * Offline connectivity evaluator powered by [PingEngine] (Kotlin port of pingEngine v2).
