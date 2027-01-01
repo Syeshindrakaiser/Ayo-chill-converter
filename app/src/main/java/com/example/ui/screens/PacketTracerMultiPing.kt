@@ -450,15 +450,13 @@ fun MultiPingControlBar(
         color = Color(0xFFEEF2FF),
         border = BorderStroke(1.dp, Color(0xFFC7D2FE))
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 ModePill(
                     label = "Senders ($senderCount)",
                     selected = tapTarget == MultiTapTarget.SENDER,
@@ -486,62 +484,23 @@ fun MultiPingControlBar(
                     selectedColor = Color(0xFF7C3AED),
                     testTag = "pt_multi_mode_all"
                 ) { onSelectRunStyle(MultiPingRunStyle.ALL_AT_ONCE) }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = when {
-                        !errorText.isNullOrBlank() -> errorText
-                        isComputing -> "Computing $pairCount ping path(s)…"
-                        senderCount == 0 -> "1st tap on a device picks Sender"
-                        receiverCount == 0 -> "Now tap Receiver device(s)"
-                        else -> "Tap more to add/remove · ${runStyle.label}"
-                    },
-                    fontSize = 11.sp,
-                    color = if (!errorText.isNullOrBlank()) Color(0xFFB91C1C) else Color(0xFF3730A3),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (senderCount > 0 || receiverCount > 0) {
-                        TextButton(
-                            onClick = onClearSelection,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Text("Clear", fontSize = 12.sp)
-                        }
-                    }
-                    Button(
-                        onClick = onRunPing,
-                        enabled = canRun,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("pt_multi_run_ping"),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        if (isComputing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Running…", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        } else {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (senderCount > 0 && receiverCount > 0) "Run Ping ($pairCount)" else "Run Ping", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    IconButton(onClick = onExitMode) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Exit multi ping", modifier = Modifier.size(18.dp), tint = Color(0xFF475569))
+                        TextButton(onClick = onClearSelection) { Text("Clear", fontSize = 12.sp) }
                     }
                 }
+                Button(
+                    onClick = onRunPing,
+                    enabled = canRun,
+                    modifier = Modifier.testTag("pt_multi_run_ping"),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) {
+                    Text(if (isComputing) "…" else if (pairCount > 0) "Run $pairCount" else "Run", fontSize = 12.sp)
+                }
+                IconButton(onClick = onExitMode) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Exit multi ping", modifier = Modifier.size(18.dp))
+                }
             }
+            if (!errorText.isNullOrBlank()) Text(errorText, fontSize = 11.sp, color = Color(0xFFB91C1C))
         }
     }
 }
@@ -596,6 +555,7 @@ fun MultiPingHud(
         frame.unknown > 0 && frame.received == 0 -> Color(0xFFB56C10)
         else -> Color(0xFF0E8A5F)
     }
+    var showResults by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier
             .widthIn(max = 600.dp)
@@ -618,7 +578,7 @@ fun MultiPingHud(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp).clickable { showResults = !showResults }
                 ) {
                     Box(Modifier.size(8.dp).background(accent, CircleShape))
                     Text(
@@ -630,17 +590,31 @@ fun MultiPingHud(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFEEF2FF)) {
-                    Text(
-                        "${runStyle.label} · Sim",
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF4338CA)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onTogglePlay, modifier = Modifier.testTag("pt_multi_play_pause")) {
+                        Icon(
+                            if (frame.isPlaying && !frame.finished) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (frame.isPlaying && !frame.finished) "Pause" else "Play",
+                            tint = Color(0xFF2563EB)
+                        )
+                    }
+                    IconButton(onClick = onReplay, modifier = Modifier.testTag("pt_multi_replay")) {
+                        Icon(Icons.Rounded.Replay, contentDescription = "Replay multi ping", tint = Color(0xFF334155))
+                    }
+                    TextButton(
+                        onClick = onCycleSpeed,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("pt_multi_speed"),
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) {
+                        Text("${if (speed == 1f) "1" else speed}×", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("pt_multi_close")) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close multi ping HUD", tint = Color(0xFF64748B))
+                    }
                 }
             }
 
+            if (showResults) {
             // Scrollable per-pair result chips (LazyRow so 50-500+ pairs never stall composition)
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -682,42 +656,6 @@ fun MultiPingHud(
                     }
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MultiStatMini("Sent", "${frame.sent}/${frame.totalPairs}", Color(0xFF334155))
-                    MultiStatMini("OK", "${frame.received}", Color(0xFF0E8A5F))
-                    MultiStatMini("Lost", "${frame.lost}", if (frame.lost > 0) Color(0xFFC43B3B) else Color(0xFF64748B))
-                    if (frame.unknown > 0) {
-                        MultiStatMini("Unk", "${frame.unknown}", Color(0xFFB56C10))
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onTogglePlay, modifier = Modifier.testTag("pt_multi_play_pause")) {
-                        Icon(
-                            if (frame.isPlaying && !frame.finished) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (frame.isPlaying && !frame.finished) "Pause" else "Play",
-                            tint = Color(0xFF2563EB)
-                        )
-                    }
-                    IconButton(onClick = onReplay, modifier = Modifier.testTag("pt_multi_replay")) {
-                        Icon(Icons.Rounded.Replay, contentDescription = "Replay multi ping", tint = Color(0xFF334155))
-                    }
-                    TextButton(
-                        onClick = onCycleSpeed,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("pt_multi_speed"),
-                        contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) {
-                        Text("${if (speed == 1f) "1" else speed}×", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                    }
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("pt_multi_close")) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close multi ping HUD", tint = Color(0xFF64748B))
-                    }
-                }
             }
         }
     }

@@ -1532,57 +1532,6 @@ fun PacketTracerTopologyCanvas(
             }
 
             // Compact zoom bar (-, Fit, +): TopStart in wide/landscape (away from minimap), TopEnd in portrait
-            if (!showSearch) {
-                Surface(
-                    modifier = Modifier
-                        .align(if (isWide) Alignment.TopStart else Alignment.TopEnd)
-                        .padding(
-                            top = 8.dp,
-                            start = if (isWide) 10.dp else 0.dp,
-                            end = if (isWide) 0.dp else 10.dp
-                        ),
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.White.copy(alpha = 0.94f),
-                    shadowElevation = 4.dp,
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0))
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
-                                val curScale = scaleState.floatValue
-                                val newScale = (curScale / 1.35f).coerceIn(0.18f, 8.0f)
-                                offsetState.value = center - (center - offsetState.value) * (newScale / curScale)
-                                scaleState.floatValue = newScale
-                            },
-                            modifier = Modifier.testTag("pt_zoom_out")
-                        ) {
-                            Icon(Icons.Rounded.Remove, contentDescription = "Zoom out", tint = Color(0xFF14202B))
-                        }
-                        Box(Modifier.width(1.dp).height(20.dp).background(Color(0xFFE2E8F0)))
-                        IconButton(
-                            onClick = { fitToScreen(canvasSize) },
-                            modifier = Modifier.testTag("pt_zoom_fit")
-                        ) {
-                            Icon(Icons.Rounded.FitScreen, contentDescription = "Fit topology", tint = Color(0xFF2563EB))
-                        }
-                        Box(Modifier.width(1.dp).height(20.dp).background(Color(0xFFE2E8F0)))
-                        IconButton(
-                            onClick = {
-                                val center = Offset(canvasSize.width / 2f, canvasSize.height / 2f)
-                                val curScale = scaleState.floatValue
-                                val newScale = (curScale * 1.35f).coerceIn(0.18f, 8.0f)
-                                offsetState.value = center - (center - offsetState.value) * (newScale / curScale)
-                                scaleState.floatValue = newScale
-                            },
-                            modifier = Modifier.testTag("pt_zoom_in")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Zoom in", tint = Color(0xFF14202B))
-                        }
-                    }
-                }
-            }
-
             // Active Multi Ping HUD, Single Ping HUD, or concise bottom HUD + interactive Minimap
             when {
                 multiPairs.isNotEmpty() -> {

@@ -53,6 +53,7 @@ private enum class PtViewerTab(val title: String) {
     TOPOLOGY("Topology"),
     INSTRUCTIONS("Instructions"),
     CHECK("Check"),
+    SUMMARY("Summary"),
     XML("XML")
 }
 
@@ -79,6 +80,7 @@ fun PacketTracerViewerDialog(
                 add(PtViewerTab.INSTRUCTIONS)
             }
             add(PtViewerTab.CHECK)
+            add(PtViewerTab.SUMMARY)
             add(PtViewerTab.XML)
         }
     }
@@ -393,9 +395,14 @@ fun PacketTracerViewerDialog(
                                         )
                                     }
                                 }
-                                FilledTonalButton(
+                                Switch(
+                                    checked = writeMode,
+                                    onCheckedChange = { setWriteModeEnabled(it) },
+                                    modifier = Modifier.testTag("pt_read_write_switch")
+                                )
+                                IconButton(
                                     onClick = {
-                                        if (exportBusy) return@FilledTonalButton
+                                        if (exportBusy) return@IconButton
                                         exportBusy = true
                                         exportError = null
                                         scope.launch {
@@ -408,12 +415,9 @@ fun PacketTracerViewerDialog(
                                         }
                                     },
                                     enabled = !exportBusy,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("pt_export_txt_button")
+                                    modifier = Modifier.testTag("pt_export_txt_button")
                                 ) {
-                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(if (exportBusy) "Saving" else "Export", fontSize = 12.sp, maxLines = 1)
+                                    Icon(Icons.Rounded.Download, contentDescription = "Export", modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(
                                     onClick = onDismiss,
@@ -426,6 +430,7 @@ fun PacketTracerViewerDialog(
                             PtHeaderRows(
                                 wide = isWide,
                                 first = {
+                            if (writeMode || hasEdits) {
                             // Compact Read-Only / Read & Write mode bar (gives maximum vertical space to the map)
                             Surface(
                                 color = if (writeMode) Color(0xFFEFF6FF) else Color(0xFFF8FAFC),
@@ -496,12 +501,8 @@ fun PacketTracerViewerDialog(
                                             Text(if (saveBusy) "Saving" else "Save Copy", fontSize = 11.5.sp, maxLines = 1)
                                         }
                                     }
-                                    Switch(
-                                        checked = writeMode,
-                                        onCheckedChange = { setWriteModeEnabled(it) },
-                                        modifier = Modifier.testTag("pt_read_write_switch")
-                                    )
                                 }
+                            }
                             }
                                 },
                                 second = {
@@ -524,7 +525,7 @@ fun PacketTracerViewerDialog(
                                                 fontWeight = if (activeTab == tab) FontWeight.SemiBold else FontWeight.Medium
                                             )
                                         },
-                                        modifier = Modifier.testTag("pt_tab_${tab.name.lowercase()}")
+                                        modifier = Modifier.height(40.dp).testTag("pt_tab_${tab.name.lowercase()}")
                                     )
                                 }
                             }
@@ -696,6 +697,7 @@ fun PacketTracerViewerDialog(
                                     estimateAsync(sourceIdx, destIdx, forceBestEffort = true, animateOnTopology = false)
                                 }
                             )
+                            PtViewerTab.SUMMARY -> PacketTracerSummaryPane(liveDoc)
                             PtViewerTab.XML -> PacketTracerXmlPane(
                                 doc = doc,
                                 onOpenExportedFile = onOpenExportedFile,

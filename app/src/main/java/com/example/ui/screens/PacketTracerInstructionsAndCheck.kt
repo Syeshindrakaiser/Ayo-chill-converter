@@ -150,7 +150,14 @@ fun PacketTracerConnectivityPane(
 ) {
     val clipboard = LocalClipboardManager.current
     var copiedCli by remember(result) { mutableStateOf(false) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var jump by remember { mutableStateOf(0) }
+    // The result card sits below the fold, so bring it into view
+    androidx.compose.runtime.LaunchedEffect(jump, result) {
+        if (jump > 0 && result != null) listState.animateScrollToItem(2)
+    }
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize().background(Color(0xFFF8FAFC)),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -228,7 +235,7 @@ fun PacketTracerConnectivityPane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = onRunCheck,
+                            onClick = { onRunCheck(); jump++ },
                             enabled = doc.devices.size >= 2,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("pt_check_run_button"),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
