@@ -1105,4 +1105,151 @@ class PingEngineCampusTest {
         val pc3Reload = parsedReload.devices.first { it.name == "PC3" }
         assertTrue("PC3 Ethernet NIC should now hold a 192.168.1.x IP", pc3Reload.interfaces.any { it.ipAddress?.startsWith("192.168.1.") == true })
     }
+
+    @Test
+    fun `instructions resolve embedded data URI and pixmapbank images while replacing offline external URLs`() {
+        val samplePngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        val rawActivityXml = """
+            <PACKETTRACER5_ACTIVITY>
+              <VERSION>8.2.2</VERSION>
+              <PACKETTRACER5>
+                <VERSION>8.2.2</VERSION>
+                <PIXMAPBANK>
+                  <IMAGE>
+                    <IMAGE_PATH>images/banner.png</IMAGE_PATH>
+                    <IMAGE_CONTENT>$samplePngB64</IMAGE_CONTENT>
+                  </IMAGE>
+                </PIXMAPBANK>
+                <NETWORK><DEVICES/><LINKS/></NETWORK>
+              </PACKETTRACER5>
+              <ACTIVITY ENABLED="1">
+                <INSTRUCTIONS>
+                  <PAGE><![CDATA[<html><head><title>Mega Lab</title></head><body><img src="data:image/png;base64,$samplePngB64"><img src="banner.png"><img src="https://example.com/logo.png" alt="Logo"><p>Welcome</p></body></html>]]></PAGE>
+                </INSTRUCTIONS>
+              </ACTIVITY>
+            </PACKETTRACER5_ACTIVITY>
+        """.trimIndent()
+
+        val decoded = PacketTracerCrypto.decodeBytes(rawActivityXml.toByteArray(Charsets.UTF_8), "mega.pka") as PacketTracerDecodeResult.Success
+        assertFalse("PIXMAPBANK should still be stripped from sanitizedXml", decoded.sanitizedXml.contains("<PIXMAPBANK>"))
+        val doc = PacketTracerParser.parse("mega.pka", decoded)
+        assertEquals(1, doc.instructionPages.size)
+        val html = doc.instructionPages.first()
+        assertTrue("Expected viewport meta tag for mobile scaling", html.contains("name=\"viewport\""))
+        assertTrue("Expected responsive img CSS", html.contains("max-width:100%"))
+        assertTrue("Expected inline data URI preserved", html.contains("src=\"data:image/png;base64,$samplePngB64\""))
+        assertEquals(
+            "Expected both inline and PIXMAPBANK images resolved to data URIs",
+            2,
+            Regex("src=\"data:image/png;base64,").findAll(html).count()
+        )
+        assertFalse("Broken empty src=\"\" should not be emitted for external URL", html.contains("src=\"\""))
+        assertTrue("Expected offline image fallback note", html.contains("Image unavailable offline: Logo"))
+    }
+
+    @Test
+    fun `wireless home router default LAN mismatch is diagnosed, repaired by AutoFix, and rewritten into pka`() {
+        val rawPkaXml = """
+            <PACKETTRACER5_ACTIVITY>
+              <VERSION>8.2.2</VERSION>
+              <PACKETTRACER5>
+                <VERSION>8.2.2</VERSION>
+                <NETWORK>
+                  <DEVICES>
+                    <DEVICE>
+                      <ENGINE>
+                        <NAME>Wireless Home Router</NAME>
+                        <TYPE model="WRT300N" customModel="">WirelessRouter</TYPE>
+                        <POWER>true</POWER>
+                        <ROUTER_IP>192.168.0.1</ROUTER_IP>
+                        <LAN_SUBNET>255.255.255.0</LAN_SUBNET>
+                        <START_IP_ADDRESS>192.168.0.100</START_IP_ADDRESS>
+                        <SSID>HomeNet</SSID>
+                        <MODULE><SLOT>
+                          <PORT><TYPE>eCopperFastEthernet</TYPE><IP>64.100.2.2</IP><SUBNET>255.255.255.224</SUBNET><PORT_GATEWAY>64.100.2.1</PORT_GATEWAY></PORT>
+                          <PORT><TYPE>eWireless</TYPE></PORT>
+                        </SLOT></MODULE>
+                      </ENGINE>
+                      <WORKSPACE><LOGICAL><X>300</X><Y>100</Y></LOGICAL></WORKSPACE>
+                    </DEVICE>
+                    <DEVICE>
+                      <ENGINE>
+                        <NAME>Smartphone0</NAME>
+                        <TYPE model="Smartphone-PT" customModel="">Smartphone</TYPE>
+                        <POWER>true</POWER>
+                        <GATEWAY>192.168.10.1</GATEWAY>
+                        <MODULE><SLOT>
+                          <PORT><TYPE>eWireless</TYPE><IP>192.168.10.20</IP><SUBNET>255.255.255.128</SUBNET><PORT_GATEWAY>192.168.10.1</PORT_GATEWAY><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE></PORT>
+                        </SLOT></MODULE>
+                      </ENGINE>
+                      <WORKSPACE><LOGICAL><X>420</X><Y>140</Y></LOGICAL></WORKSPACE>
+                    </DEVICE>
+                    <DEVICE>
+                      <ENGINE>
+                        <NAME>ISP</NAME>
+                        <TYPE model="2911" customModel="">Router</TYPE>
+                        <POWER>true</POWER>
+                        <RUNNINGCONFIG>
+                          <LINE>hostname ISP</LINE>
+                          <LINE>interface GigabitEthernet0/0</LINE>
+                          <LINE> ip address 64.100.2.1 255.255.255.224</LINE>
+                          <LINE>interface GigabitEthernet0/1</LINE>
+                          <LINE> ip address 10.0.0.1 255.255.255.0</LINE>
+                        </RUNNINGCONFIG>
+                        <STARTUPCONFIG>
+                          <LINE>hostname ISP</LINE>
+                        </STARTUPCONFIG>
+                        <MODULE><SLOT>
+                          <PORT><TYPE>eCopperGigabitEthernet</TYPE><IP>64.100.2.1</IP><SUBNET>255.255.255.224</SUBNET></PORT>
+                          <PORT><TYPE>eCopperGigabitEthernet</TYPE><IP>10.0.0.1</IP><SUBNET>255.255.255.0</SUBNET></PORT>
+                        </SLOT></MODULE>
+                      </ENGINE>
+                      <WORKSPACE><LOGICAL><X>150</X><Y>100</Y></LOGICAL></WORKSPACE>
+                    </DEVICE>
+                    <DEVICE>
+                      <ENGINE>
+                        <NAME>NTP - Syslog Server</NAME>
+                        <TYPE model="Server-PT" customModel="">Server</TYPE>
+                        <POWER>true</POWER>
+                        <GATEWAY>10.0.0.1</GATEWAY>
+                        <MODULE><SLOT>
+                          <PORT><TYPE>eCopperFastEthernet</TYPE><IP>10.0.0.10</IP><SUBNET>255.255.255.0</SUBNET><PORT_GATEWAY>10.0.0.1</PORT_GATEWAY></PORT>
+                        </SLOT></MODULE>
+                      </ENGINE>
+                      <WORKSPACE><LOGICAL><X>50</X><Y>100</Y></LOGICAL></WORKSPACE>
+                    </DEVICE>
+                  </DEVICES>
+                  <LINKS>
+                    <LINK><CABLE><FUNCTIONAL>true</FUNCTIONAL><FROM>Wireless Home Router</FROM><PORT>Internet</PORT><TO>ISP</TO><PORT>GigabitEthernet0/0</PORT><TYPE>eStraightThrough</TYPE></CABLE></LINK>
+                    <LINK><CABLE><FUNCTIONAL>true</FUNCTIONAL><FROM>ISP</FROM><PORT>GigabitEthernet0/1</PORT><TO>NTP - Syslog Server</TO><PORT>FastEthernet0</PORT><TYPE>eCrossOver</TYPE></CABLE></LINK>
+                    <LINK><CABLE><FUNCTIONAL>true</FUNCTIONAL><FROM>Wireless Home Router</FROM><PORT>Wireless</PORT><TO>Smartphone0</TO><PORT>Wireless0</PORT><TYPE>eWireless</TYPE></CABLE></LINK>
+                  </LINKS>
+                </NETWORK>
+              </PACKETTRACER5>
+              <ACTIVITY ENABLED="1"><INSTRUCTIONS><PAGE><![CDATA[<html><body><p>Test</p></body></html>]]></PAGE></INSTRUCTIONS></ACTIVITY>
+            </PACKETTRACER5_ACTIVITY>
+        """.trimIndent()
+
+        val encrypted = PkaWriter.encrypt(rawPkaXml.toByteArray(Charsets.UTF_8))
+        val decoded = PacketTracerCrypto.decodeBytes(encrypted, "final.pka") as PacketTracerDecodeResult.Success
+        val doc = PacketTracerParser.parse("final.pka", decoded)
+        val beforeNet = PingEngine.toNet(doc)
+
+        val diagBefore = PingEngine.diagnose(beforeNet, bestEffort = false)
+        assertTrue("Expected GATEWAY_UNKNOWN before fix, got: $diagBefore", diagBefore.any { it.code == "GATEWAY_UNKNOWN" })
+        assertFalse("Should not ping before fix", PingEngine.ping(beforeNet, "Smartphone0", "NTP - Syslog Server", bestEffort = false).ok == true)
+
+        val fixed = AutoFix.apply(PtCli(beforeNet), bestEffort = false)
+        assertTrue("Expected AutoFix changes for GATEWAY_UNKNOWN", fixed.changes.isNotEmpty())
+        assertTrue("Expected clean diagnose after AutoFix", PingEngine.diagnose(fixed.net, bestEffort = false).isEmpty())
+        val pingFixed = PingEngine.ping(fixed.net, "Smartphone0", "NTP - Syslog Server", bestEffort = false)
+        assertEquals("Expected Smartphone0 -> NTP - Syslog Server ping to succeed after AutoFix: ${pingFixed.why}", true, pingFixed.ok)
+
+        val patchedBytes = PkaWriter.patch(encrypted, beforeNet, fixed.net)
+        val reloaded = PacketTracerCrypto.decodeBytes(patchedBytes, "final_fixed.pka") as PacketTracerDecodeResult.Success
+        val reloadDoc = PacketTracerParser.parse("final_fixed.pka", reloaded)
+        val reloadNet = PingEngine.toNet(reloadDoc)
+        assertTrue("Expected clean diagnose on reloaded _fixed.pka, got: ${PingEngine.diagnose(reloadNet, false)}", PingEngine.diagnose(reloadNet, false).isEmpty())
+        assertEquals(true, PingEngine.ping(reloadNet, "Smartphone0", "NTP - Syslog Server", bestEffort = false).ok)
+    }
 }

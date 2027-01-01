@@ -139,6 +139,74 @@ object PkaWriter {
         return block.replaceRange(targetMatch.range, portXml)
     }
 
+    private fun patchWirelessRouterLan(block: String, oldCfg: List<String>, newCfg: List<String>): String {
+        fun extractLanIpMask(cfg: List<String>): Pair<String, String>? {
+            var curIf = ""
+            for (raw in cfg) {
+                val t = raw.trim()
+                if (!raw.startsWith(' ') && !raw.startsWith('\t')) {
+                    curIf = if (t.startsWith("interface ", ignoreCase = true)) t.substringAfter(" ").trim() else ""
+                } else if (curIf.startsWith("Vlan", ignoreCase = true) && t.startsWith("ip address ", ignoreCase = true)) {
+                    val parts = t.split(Regex("\\s+"))
+                    if (parts.size >= 4 && parts[2].contains('.')) {
+                        return parts[2] to parts[3]
+                    }
+                }
+            }
+            return null
+        }
+        val oldLan = extractLanIpMask(oldCfg)
+        val newLan = extractLanIpMask(newCfg) ?: return block
+        if (oldLan == newLan) return block
+
+        var updated = block
+        for (tag in listOf(
+            "LAN_IP", "LAN_IP_ADDRESS", "LAN_ADDRESS", "WIFI_LAN_IP",
+            "ROUTER_IP", "ROUTER_IP_ADDRESS", "LOCAL_IP", "LOCAL_IP_ADDRESS", "DEFAULT_ROUTER"
+        )) {
+            updated = setTag(updated, tag, newLan.first)
+        }
+        for (tag in listOf("LAN_SUBNET", "LAN_MASK", "LAN_SUBNET_MASK", "SUBNET_MASK")) {
+            updated = setTag(updated, tag, newLan.second)
+        }
+
+        // Keep any existing DHCP start IP aligned inside the new LAN subnet
+        val ipParts = newLan.first.split('.').mapNotNull { it.toLongOrNull() }
+        val maskParts = newLan.second.split('.').mapNotNull { it.toLongOrNull() }
+        if (ipParts.size == 4 && maskParts.size == 4) {
+            val ipNum = ipParts.fold(0L) { acc, v -> (acc shl 8) or (v and 0xFFL) }
+            val maskNum = maskParts.fold(0L) { acc, v -> (acc shl 8) or (v and 0xFFL) }
+            val base = ipNum and maskNum
+            val broadcast = base or (maskNum xor 0xFFFFFFFFL)
+            val startCandidate = when {
+                base + 100L < broadcast && base + 100L != ipNum -> base + 100L
+                base + 10L < broadcast && base + 10L != ipNum -> base + 10L
+                base + 2L < broadcast && base + 2L != ipNum -> base + 2L
+                else -> null
+            }
+            if (startCandidate != null) {
+                val startStr = listOf(24, 16, 8, 0).joinToString(".") { ((startCandidate shr it) and 0xFFL).toString() }
+                for (tag in listOf("START_IP_ADDRESS", "START_IP", "DHCP_START_IP")) {
+                    updated = setTag(updated, tag, startStr)
+                }
+            }
+        }
+
+        // Also update any Vlan <PORT> inside <MODULE> if present
+        val portRe = Regex("<PORT>[\\s\\S]*?</PORT>")
+        for (m in portRe.findAll(updated).toList()) {
+            val pXml = m.value
+            val portType = Regex("<TYPE[^>]*>([^<]*)</TYPE>").find(pXml)?.groupValues?.getOrNull(1).orEmpty()
+            if (portType.contains("vlan", ignoreCase = true)) {
+                var newPortXml = setTag(pXml, "IP", newLan.first)
+                newPortXml = setTag(newPortXml, "SUBNET", newLan.second)
+                updated = updated.replaceRange(m.range, newPortXml)
+                break
+            }
+        }
+        return updated
+    }
+
     fun patch(original: ByteArray, before: PtNet, after: PtNet): ByteArray {
         var xml = String(decrypt(original), Charsets.ISO_8859_1)
         for ((old, new) in before.devices.zip(after.devices)) {
@@ -165,6 +233,9 @@ object PkaWriter {
                 val startup = Regex("<STARTUPCONFIG>([\\s\\S]*?)</STARTUPCONFIG>").find(block)?.groups?.get(1)
                 if (running != null && startup != null) block = block.replaceRange(startup.range, running)
                 block = syncChangedInterfaceIps(block, old.config, new.config)
+                if (old.isWirelessRouter) {
+                    block = patchWirelessRouterLan(block, old.config, new.config)
+                }
             }
             if (old.type == "Pc" || old.type == "Server") {
                 block = patchEndHostPort(block, old, new)

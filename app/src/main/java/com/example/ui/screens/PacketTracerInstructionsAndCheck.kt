@@ -111,14 +111,19 @@ fun PacketTracerInstructionsPane(
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.blockNetworkLoads = true
-                    settings.loadsImagesAutomatically = false
+                    settings.loadsImagesAutomatically = true
+                    settings.useWideViewPort = false
+                    settings.loadWithOverviewMode = true
                     settings.cacheMode = WebSettings.LOAD_NO_CACHE
                     settings.builtInZoomControls = true
                     settings.displayZoomControls = false
                 }
             },
             update = { webView ->
-                webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                if (webView.tag != html) {
+                    webView.tag = html
+                    webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                }
             },
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("pt_instructions_webview")
         )

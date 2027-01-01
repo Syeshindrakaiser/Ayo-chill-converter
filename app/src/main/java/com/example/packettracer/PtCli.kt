@@ -869,8 +869,11 @@ class PtCli(val original: PtNet) {
             return ParsedConfigAction.ApplyConfig("no $header", true, "config", null)
         }
         val virtual = listOf("Vlan", "Loopback", "Port-channel", "Tunnel").any { n.startsWith(it) }
+        val linkedRouterPort = d.type == "Router" && net.links.any {
+            (it.a == d.name && ifName(it.aPort) == n) || (it.b == d.name && ifName(it.bPort) == n)
+        }
         val parent = "interface ${n.substringBefore('.')}"
-        if (header !in d.config && !virtual && !('.' in n && parent in d.config)) {
+        if (header !in d.config && !virtual && !linkedRouterPort && !('.' in n && parent in d.config)) {
             return ParsedConfigAction.Error("% No such physical interface \"$n\" on ${d.name}.")
         }
         return ParsedConfigAction.OpenSubMode("config-if", header)

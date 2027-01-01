@@ -42,7 +42,8 @@ sealed interface PacketTracerDecodeResult {
         val isActivity: Boolean,
         val strippedSections: List<String>,
         val sanitizedXmlFile: File? = null,
-        val sanitizedXmlTotalChars: Int = sanitizedXml.length
+        val sanitizedXmlTotalChars: Int = sanitizedXml.length,
+        val instructionPixmaps: Map<String, String> = emptyMap()
     ) : PacketTracerDecodeResult
 
     data class Failure(
@@ -444,7 +445,8 @@ object PacketTracerCrypto {
                 isActivity = handler.isActivity,
                 strippedSections = handler.stripped.toList(),
                 sanitizedXmlFile = tempFile,
-                sanitizedXmlTotalChars = totalChars
+                sanitizedXmlTotalChars = totalChars,
+                instructionPixmaps = handler.instructionPixmaps.toMap()
             )
         } catch (t: Throwable) {
             sink.closeQuietly()
@@ -646,6 +648,7 @@ object PacketTracerCrypto {
         var isActivity = false
             private set
         val stripped = linkedSetOf<String>()
+        val instructionPixmaps = linkedMapOf<String, String>()
 
         private val stack = ArrayList<String>(16)
         private var skipDepth = 0
@@ -653,6 +656,12 @@ object PacketTracerCrypto {
         private var pt5Depth = -1 // stack index of the kept PACKETTRACER5 (0 if standalone, 1 if inside activity)
         private var inConfigLine = false
         private val configLineBuf = StringBuilder(128)
+        private var collectingPixmap = false
+        private var pixmapEntryDepth = 0
+        private var pixmapSubTag: String? = null
+        private val pixmapPathBuf = StringBuilder()
+        private val pixmapContentBuf = StringBuilder()
+        private var pixmapTotalChars = 0
 
         override fun resolveEntity(publicId: String?, systemId: String?): InputSource =
             InputSource(StringReader(""))
@@ -671,6 +680,27 @@ object PacketTracerCrypto {
             if (name.isEmpty()) return
 
             if (skipDepth > 0) {
+                if (collectingPixmap) {
+                    val upper = name.uppercase()
+                    if (pixmapEntryDepth == 0 && (upper == "IMAGE" || upper == "FILE" || upper == "RESOURCE")) {
+                        pixmapEntryDepth = skipDepth
+                        pixmapPathBuf.setLength(0)
+                        pixmapContentBuf.setLength(0)
+                        pixmapSubTag = null
+                    } else if (pixmapEntryDepth > 0 && skipDepth == pixmapEntryDepth + 1) {
+                        when (upper) {
+                            "IMAGE_PATH", "PATH", "NAME", "FILENAME", "FILE_NAME" -> {
+                                pixmapPathBuf.setLength(0)
+                                pixmapSubTag = "PATH"
+                            }
+                            "IMAGE_CONTENT", "CONTENT", "DATA", "TEXT", "IMAGE_DATA" -> {
+                                pixmapContentBuf.setLength(0)
+                                pixmapSubTag = "CONTENT"
+                            }
+                            else -> pixmapSubTag = null
+                        }
+                    }
+                }
                 skipDepth++
                 return
             }
@@ -730,6 +760,9 @@ object PacketTracerCrypto {
                 } else if (depth == 2 && stack[1] == "ACTIVITY" && name != "INSTRUCTIONS") {
                     stripped.add(name)
                     skipDepth = 1
+                    collectingPixmap = name.equals("IMAGES", true) ||
+                        name.equals("RESOURCES", true) ||
+                        name.equals("PIXMAPBANK", true)
                     return
                 }
             }
@@ -748,6 +781,7 @@ object PacketTracerCrypto {
                     rel == 1 && (name == "SCRIPT_MODULE" || name == "PIXMAPBANK" || name == "MOVIEBANK") -> {
                         stripped.add(name)
                         skipDepth = 1
+                        if (name == "PIXMAPBANK") collectingPixmap = true
                         return
                     }
                     rel == 2 && name == "SCRIPT_MODULE_MANAGER" && stack[pt5Depth + 1] == "OPTIONS" -> {
@@ -788,7 +822,16 @@ object PacketTracerCrypto {
         }
 
         override fun characters(ch: CharArray, start: Int, length: Int) {
-            if (skipDepth > 0 || length <= 0) return
+            if (skipDepth > 0) {
+                if (collectingPixmap && pixmapTotalChars < 4_000_000 && length > 0) {
+                    when (pixmapSubTag) {
+                        "PATH" -> if (pixmapPathBuf.length < 512) pixmapPathBuf.append(ch, start, length)
+                        "CONTENT" -> if (pixmapContentBuf.length < 2_000_000) pixmapContentBuf.append(ch, start, length)
+                    }
+                }
+                return
+            }
+            if (length <= 0) return
             if (inConfigLine) {
                 configLineBuf.append(ch, start, length)
                 return
@@ -808,6 +851,20 @@ object PacketTracerCrypto {
         override fun endElement(uri: String?, localName: String?, qName: String?) {
             if (skipDepth > 0) {
                 skipDepth--
+                if (collectingPixmap) {
+                    if (pixmapEntryDepth > 0 && skipDepth == pixmapEntryDepth + 1) {
+                        pixmapSubTag = null
+                    } else if (pixmapEntryDepth > 0 && skipDepth == pixmapEntryDepth) {
+                        flushPixmapEntry()
+                        pixmapEntryDepth = 0
+                        pixmapSubTag = null
+                    }
+                    if (skipDepth == 0) {
+                        collectingPixmap = false
+                        pixmapEntryDepth = 0
+                        pixmapSubTag = null
+                    }
+                }
                 return
             }
             if (inConfigLine) {
@@ -829,6 +886,43 @@ object PacketTracerCrypto {
                 if (pt5Depth == stack.size && isActivity) {
                     pt5Depth = -1
                 }
+            }
+        }
+
+        private fun flushPixmapEntry() {
+            val rawPath = pixmapPathBuf.toString().trim()
+            val rawContent = pixmapContentBuf.toString().replace(Regex("\\s+"), "")
+            if (rawPath.isEmpty() || rawContent.isEmpty()) return
+            if (pixmapTotalChars + rawContent.length > 4_000_000) return
+            val dataUri = when {
+                rawContent.startsWith("data:image/", ignoreCase = true) -> rawContent
+                rawContent.startsWith("iVBORw") -> "data:image/png;base64,$rawContent"
+                rawContent.startsWith("/9j/") -> "data:image/jpeg;base64,$rawContent"
+                rawContent.startsWith("R0lGOD") -> "data:image/gif;base64,$rawContent"
+                rawContent.startsWith("UklGR") -> "data:image/webp;base64,$rawContent"
+                rawContent.startsWith("PHN2Zw") -> "data:image/svg+xml;base64,$rawContent"
+                rawContent.startsWith("Qk") -> "data:image/bmp;base64,$rawContent"
+                else -> {
+                    val ext = rawPath.substringAfterLast('.', "").lowercase()
+                    val mime = when (ext) {
+                        "png" -> "image/png"
+                        "jpg", "jpeg" -> "image/jpeg"
+                        "gif" -> "image/gif"
+                        "webp" -> "image/webp"
+                        "svg" -> "image/svg+xml"
+                        "bmp" -> "image/bmp"
+                        else -> null
+                    } ?: return
+                    "data:$mime;base64,$rawContent"
+                }
+            }
+            pixmapTotalChars += dataUri.length
+            val normalized = rawPath.replace('\\', '/').trimStart('/')
+            instructionPixmaps.putIfAbsent(rawPath.lowercase(), dataUri)
+            instructionPixmaps.putIfAbsent(normalized.lowercase(), dataUri)
+            val base = normalized.substringAfterLast('/')
+            if (base.isNotEmpty()) {
+                instructionPixmaps.putIfAbsent(base.lowercase(), dataUri)
             }
         }
 

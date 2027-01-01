@@ -97,6 +97,12 @@ object AutoFix {
                         }
                         continue
                     }
+                    "GATEWAY_UNKNOWN" -> {
+                        if ((d.type == "Pc" || d.type == "Server") && !d.ip.isNullOrBlank() && !d.mask.isNullOrBlank() && !d.gw.isNullOrBlank()) {
+                            repairGatewayUnknown(cli.net, d, ::fix)
+                        }
+                        continue
+                    }
                     "TRUNK_MISMATCH" -> {
                         val port = issue.line.substringAfter("interface ", "").substringBefore(" /").trim()
                         if (port.isNotEmpty()) fix(d.name, "interface $port", "switchport mode trunk")
@@ -175,6 +181,152 @@ object AutoFix {
             if (cli.net == start) break
         }
         return Result(cli.net, changes)
+    }
+
+    private fun repairGatewayUnknown(
+        net: PtNet,
+        host: PtNetDevice,
+        fix: (String, Array<out String>) -> Unit
+    ) {
+        val ip = host.ip ?: return
+        val mask = host.mask ?: return
+        val gw = host.gw ?: return
+        val maskNum = num(mask)
+        if ((num(ip) and maskNum) != (num(gw) and maskNum)) return
+
+        val byName = net.devices.associateBy { it.name }
+        val adj = mutableMapOf<String, MutableList<Triple<String, String, String>>>()
+        for (l in net.links) {
+            adj.getOrPut(l.a) { mutableListOf() }.add(Triple(l.aPort, l.b, l.bPort))
+            adj.getOrPut(l.b) { mutableListOf() }.add(Triple(l.bPort, l.a, l.aPort))
+        }
+
+        fun isWrWanPortName(port: String): Boolean {
+            val low = port.lowercase()
+            return low.startsWith("internet") || low.startsWith("wan")
+        }
+
+        // BFS across L2 links from host to discover attached Routers/WirelessRouters and sibling hosts
+        val visited = hashSetOf(host.name)
+        val q = ArrayDeque<String>()
+        q.add(host.name)
+        val l3Attachments = mutableListOf<Pair<PtNetDevice, String>>()
+        val segmentHosts = mutableListOf(host)
+
+        while (q.isNotEmpty()) {
+            val curName = q.removeFirst()
+            for ((_, nbName, nbPort) in adj[curName].orEmpty()) {
+                val nb = byName[nbName] ?: continue
+                if (!nb.power) continue
+                if (nb.isWirelessRouter) {
+                    if (!isWrWanPortName(nbPort) && l3Attachments.none { it.first.name == nb.name }) {
+                        l3Attachments.add(nb to nbPort)
+                    }
+                    if (visited.add(nbName)) {
+                        // Traverse WirelessRouter's other LAN/wireless ports to see sibling hosts and switches
+                        for ((wrPort, otherNb, _) in adj[nbName].orEmpty()) {
+                            if (isWrWanPortName(wrPort)) continue
+                            val otherDev = byName[otherNb] ?: continue
+                            if (!otherDev.power) continue
+                            if (visited.add(otherNb)) {
+                                if (otherDev.type == "Pc" || otherDev.type == "Server") {
+                                    segmentHosts.add(otherDev)
+                                    q.add(otherNb)
+                                } else if (otherDev.type == "Switch" || otherDev.isAccessPoint || otherDev.isPassiveWiring || otherDev.passThroughL2) {
+                                    q.add(otherNb)
+                                }
+                            }
+                        }
+                    }
+                    continue
+                }
+                if (nb.type == "Router") {
+                    l3Attachments.add(nb to nbPort)
+                    continue
+                }
+                if (visited.add(nbName)) {
+                    if (nb.type == "Pc" || nb.type == "Server") {
+                        segmentHosts.add(nb)
+                    }
+                    if (nb.type == "Switch" || nb.isAccessPoint || nb.isPassiveWiring || nb.passThroughL2) {
+                        q.add(nbName)
+                    }
+                }
+            }
+        }
+
+        fun configuredIps(d: PtNetDevice): List<Pair<String, String>> {
+            val out = mutableListOf<Pair<String, String>>()
+            var curIf = ""
+            for (raw in d.config) {
+                val t = raw.trim()
+                if (!raw.startsWith(" ") && !raw.startsWith("\t")) {
+                    curIf = if (t.startsWith("interface ", true)) t.substringAfter(" ").trim() else ""
+                } else if (curIf.isNotEmpty() && t.startsWith("ip address ", true)) {
+                    val parts = t.split(Regex("\\s+"))
+                    if (parts.size >= 4 && parts[2].contains('.')) {
+                        out.add(curIf to parts[2])
+                    }
+                }
+            }
+            return out
+        }
+
+        // 1. If a router on this L2 segment already has a port in host's subnet, align static host gateway
+        val matchingSegmentIps = l3Attachments.flatMap { (r, _) ->
+            configuredIps(r).map { it.second }
+        }.filter { (num(it) and maskNum) == (num(ip) and maskNum) }.distinct()
+        if (matchingSegmentIps.size == 1 && !host.dhcp && host.gw != matchingSegmentIps[0]) {
+            fix(host.name, arrayOf("ipconfig $ip $mask ${matchingSegmentIps[0]}"))
+            return
+        }
+
+        // 2. Otherwise check if hosts on this segment share gw and an attached WirelessRouter or Router port lacks it
+        val usedIps = collectUsedIps(net) - segmentHosts.mapNotNull { it.gw }.toSet()
+        if (gw in usedIps) return
+
+        val conflictingHost = segmentHosts.any { other ->
+            val oIp = other.ip
+            val oMask = other.mask
+            val oGw = other.gw
+            !oIp.isNullOrBlank() && !oMask.isNullOrBlank() && !oGw.isNullOrBlank() &&
+                (num(oIp) and maskNum) == (num(gw) and maskNum) && oGw != gw
+        }
+        if (conflictingHost) return
+
+        val wrCandidates = l3Attachments.map { it.first }.distinctBy { it.name }.filter { it.isWirelessRouter }
+        if (wrCandidates.size == 1 && l3Attachments.distinctBy { it.first.name }.size == 1) {
+            val wr = wrCandidates[0]
+            val ifIps = configuredIps(wr)
+            val vlanIf = ifIps.firstOrNull { it.first.startsWith("Vlan", true) }
+            val anyHostInOldVlan = vlanIf != null && segmentHosts.any { sh ->
+                !sh.ip.isNullOrBlank() && !sh.mask.isNullOrBlank() &&
+                    (num(sh.ip) and num(sh.mask)) == (num(vlanIf.second) and num(sh.mask))
+            }
+            if (vlanIf == null || (!anyHostInOldVlan && vlanIf.second != gw)) {
+                val wanIfName = ifIps.firstOrNull {
+                    it.first.startsWith("Internet", true) || it.first.startsWith("Wan", true) || !it.first.startsWith("Vlan", true)
+                }?.first
+                fix(wr.name, arrayOf("ip routing"))
+                val cmds = mutableListOf("interface Vlan1", "ip address $gw $mask", "ip nat inside", "no shutdown")
+                fix(wr.name, cmds.toTypedArray())
+                if (wanIfName != null && wr.config.none { it.trim().startsWith("ip nat inside source ", true) }) {
+                    fix(wr.name, arrayOf("access-list 1 permit any"))
+                    fix(wr.name, arrayOf("ip nat inside source list 1 interface $wanIfName overload"))
+                }
+                return
+            }
+        }
+
+        val unaddressedRouters = l3Attachments.filter { (r, port) ->
+            !r.isWirelessRouter && configuredIps(r).none { normIf(it.first) == normIf(port) }
+        }
+        if (unaddressedRouters.size == 1) {
+            val (r, port) = unaddressedRouters[0]
+            if (!port.contains("wireless", true)) {
+                fix(r.name, arrayOf("interface $port", "ip address $gw $mask", "no shutdown"))
+            }
+        }
     }
 
     private fun collectUsedIps(net: PtNet): Set<String> = buildSet {

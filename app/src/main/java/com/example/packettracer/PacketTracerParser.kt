@@ -12,7 +12,10 @@ object PacketTracerParser {
         fileName: String,
         decodeResult: PacketTracerDecodeResult.Success
     ): PtDocument {
-        val handler = PtSaxHandler(collectInstructions = decodeResult.isActivity)
+        val handler = PtSaxHandler(
+            collectInstructions = decodeResult.isActivity,
+            instructionPixmaps = decodeResult.instructionPixmaps
+        )
         val tempFile = decodeResult.sanitizedXmlFile
         try {
             val parser = PacketTracerCrypto.newSafeSaxParser()
@@ -174,7 +177,9 @@ object PacketTracerParser {
         val ssids = linkedSetOf<String>()
         val wlcWlans = mutableListOf<PtWlcWlan>()
         var wrLanIp: String? = null
+        var wrDhcpStartIp: String? = null
         var wrLanMask: String? = null
+        var wrLanMaskSpecific: String? = null
         var wrWanIp: String? = null
         var wrWanMask: String? = null
         var wrWanGateway: String? = null
@@ -230,7 +235,8 @@ object PacketTracerParser {
     }
 
     private class PtSaxHandler(
-        private val collectInstructions: Boolean
+        private val collectInstructions: Boolean,
+        private val instructionPixmaps: Map<String, String> = emptyMap()
     ) : DefaultHandler() {
         var rootVersion: String? = null
         var pt5Version: String? = null
@@ -596,7 +602,8 @@ object PacketTracerParser {
 
                 // Anywhere inside ENGINE: TYPE (wireless hint), SSID, WR LAN/WAN IP/mask/gateway tags
                 if (upper == "TYPE" || upper == "SSID" ||
-                    upper in WR_LAN_IP_TAGS || upper in WR_LAN_MASK_TAGS ||
+                    upper in WR_LAN_IP_TAGS || upper in WR_DHCP_START_IP_TAGS ||
+                    upper in WR_LAN_MASK_TAGS || upper in WR_LAN_MASK_SPECIFIC_TAGS ||
                     upper in WR_WAN_IP_TAGS || upper in WR_WAN_MASK_TAGS || upper in WR_WAN_GW_TAGS
                 ) {
                     startCapture(depth)
@@ -679,7 +686,7 @@ object PacketTracerParser {
 
             // Instructions
             if (curPageDepth == depth) {
-                val html = sanitizeInstructionHtml(pageBuf.toString())
+                val html = sanitizeInstructionHtml(pageBuf.toString(), instructionPixmaps)
                 if (html.isNotBlank()) instructionPages.add(html)
                 pageBuf.setLength(0)
                 curPageDepth = -1
@@ -974,11 +981,14 @@ object PacketTracerParser {
                         dev.ssids.add(t)
                     }
                     if (dev.wrLanIp == null && upper in WR_LAN_IP_TAGS && isValidIpv4NonZero(t)) {
-                        dev.wrLanIp = if (upper == "START_IP_ADDRESS") {
-                            t.substringBeforeLast('.') + ".1"
-                        } else t
+                        dev.wrLanIp = t
                     }
-                    if (dev.wrLanMask == null && upper in WR_LAN_MASK_TAGS && isValidIpv4NonZero(t)) {
+                    if (dev.wrDhcpStartIp == null && upper in WR_DHCP_START_IP_TAGS && isValidIpv4NonZero(t)) {
+                        dev.wrDhcpStartIp = t
+                    }
+                    if (dev.wrLanMaskSpecific == null && upper in WR_LAN_MASK_SPECIFIC_TAGS && isValidIpv4NonZero(t)) {
+                        dev.wrLanMaskSpecific = t
+                    } else if (dev.wrLanMask == null && upper in WR_LAN_MASK_TAGS && isValidIpv4NonZero(t)) {
                         dev.wrLanMask = t
                     }
                     if (dev.wrWanIp == null && upper in WR_WAN_IP_TAGS && isValidIpv4NonZero(t)) {
@@ -1066,8 +1076,13 @@ object PacketTracerParser {
                 "FROM_PORT", "TO_PORT", "TYPE"
             )
             val CABLE_CHILD_TAGS = LINK_CHILD_TAGS + setOf("PORT", "FUNCTIONAL", "DCEDEV", "DCE_DEV", "DCEPORT")
-            val WR_LAN_IP_TAGS = setOf("LAN_IP", "WIFI_LAN_IP", "ROUTER_IP", "START_IP_ADDRESS", "LOCAL_IP")
-            val WR_LAN_MASK_TAGS = setOf("LAN_SUBNET", "LAN_MASK", "SUBNET_MASK", "MASK")
+            val WR_LAN_IP_TAGS = setOf(
+                "LAN_IP", "LAN_IP_ADDRESS", "LAN_ADDRESS", "WIFI_LAN_IP",
+                "ROUTER_IP", "ROUTER_IP_ADDRESS", "LOCAL_IP", "LOCAL_IP_ADDRESS", "DEFAULT_ROUTER"
+            )
+            val WR_DHCP_START_IP_TAGS = setOf("START_IP_ADDRESS", "START_IP", "DHCP_START_IP")
+            val WR_LAN_MASK_SPECIFIC_TAGS = setOf("LAN_SUBNET", "LAN_MASK", "LAN_SUBNET_MASK")
+            val WR_LAN_MASK_TAGS = setOf("SUBNET_MASK", "MASK")
             val WR_WAN_IP_TAGS = setOf("WAN_IP", "INTERNET_IP", "STATIC_IP", "EXTERNAL_IP")
             val WR_WAN_MASK_TAGS = setOf("WAN_SUBNET", "WAN_MASK", "INTERNET_SUBNET", "INTERNET_MASK", "STATIC_SUBNET", "STATIC_MASK")
             val WR_WAN_GW_TAGS = setOf("WAN_GATEWAY", "INTERNET_GATEWAY", "STATIC_GATEWAY", "DEFAULT_GATEWAY")
@@ -1112,15 +1127,17 @@ object PacketTracerParser {
 
         val parsedCfg = if (runCfg != null) parseIosConfig(runCfg) else null
         val baseInterfaces = buildInterfaces(category, parsedCfg, xmlPorts, linkedPortNames, engineGateway, engineDns)
-        var interfaces = if (category == PtDeviceCategory.WIRELESS_ROUTER && raw.wrLanIp != null) {
-            val ip = raw.wrLanIp!!
+        val resolvedWrMask = raw.wrLanMaskSpecific ?: raw.wrLanMask ?: "255.255.255.0"
+        val resolvedWrLanIp = raw.wrLanIp ?: raw.wrDhcpStartIp?.let { inferGatewayFromDhcpStart(it, resolvedWrMask) }
+        var interfaces = if (category == PtDeviceCategory.WIRELESS_ROUTER && resolvedWrLanIp != null) {
+            val ip = resolvedWrLanIp
             if (baseInterfaces.any { it.ipAddress == ip }) {
                 baseInterfaces
             } else {
                 baseInterfaces + PtInterface(
                     name = "Vlan1",
                     ipAddress = ip,
-                    subnetMask = raw.wrLanMask ?: "255.255.255.0",
+                    subnetMask = resolvedWrMask,
                     adminUp = true,
                     switchportMode = PtSwitchportMode.ROUTED,
                     isSvi = true
@@ -1588,13 +1605,50 @@ object PacketTracerParser {
             }
         }
 
-        val nonSerialLinkNames = linkedPortNames.filterNot {
+        val remainingLinkNames = linkedPortNames.filterNot {
             it.equals("Console", true) || it.equals("RS 232", true)
-        }
+        }.toMutableList()
         val counters = mutableMapOf<String, Int>()
         return xmlPorts.mapIndexed { idx, p ->
             val fallbackName = derivePortName(p.type, counters)
-            val resolvedName = nonSerialLinkNames.getOrNull(idx) ?: fallbackName
+            val isVlanPort = fallbackName.startsWith("Vlan", ignoreCase = true)
+            val isWirelessPort = p.type.contains("Wireless", true) || p.type.contains("Wifi", true) || p.type.contains("802.11", true)
+            val isSerialPort = p.type.contains("Serial", true)
+            val matchedLinkName = when {
+                isVlanPort -> null
+                isWirelessPort -> remainingLinkNames.firstOrNull {
+                    it.contains("Wireless", true) || it.contains("Wlan", true) || it.contains("Wifi", true)
+                }?.also { remainingLinkNames.remove(it) }
+                isSerialPort -> remainingLinkNames.firstOrNull { it.contains("Serial", true) }
+                    ?.also { remainingLinkNames.remove(it) }
+                category == PtDeviceCategory.WIRELESS_ROUTER -> {
+                    val hasIpAndMask = !p.ip.isNullOrBlank()
+                    val wanCandidate = if (hasIpAndMask) {
+                        remainingLinkNames.firstOrNull {
+                            it.startsWith("Internet", true) || it.startsWith("Wan", true)
+                        }
+                    } else null
+                    (wanCandidate ?: remainingLinkNames.firstOrNull {
+                        !it.contains("Wireless", true) && !it.contains("Wlan", true) &&
+                            !it.contains("Wifi", true) && !it.contains("Serial", true)
+                    })?.also { remainingLinkNames.remove(it) }
+                }
+                else -> {
+                    val candidate = remainingLinkNames.getOrNull(0)
+                    if (candidate != null &&
+                        !candidate.contains("Wireless", true) &&
+                        !candidate.contains("Serial", true)
+                    ) {
+                        remainingLinkNames.removeAt(0)
+                        candidate
+                    } else {
+                        remainingLinkNames.firstOrNull {
+                            !it.contains("Wireless", true) && !it.contains("Serial", true)
+                        }?.also { remainingLinkNames.remove(it) }
+                    }
+                }
+            }
+            val resolvedName = matchedLinkName ?: fallbackName
             val inferredDhcp = p.dhcpEnabled || (category == PtDeviceCategory.IP_PHONE && p.ip.isNullOrBlank())
             PtInterface(
                 name = resolvedName,
@@ -1608,6 +1662,7 @@ object PacketTracerParser {
                 gateway = p.portGateway ?: engineGateway,
                 dnsServer = p.portDns ?: engineDns,
                 description = p.description,
+                isSvi = resolvedName.startsWith("Vlan", ignoreCase = true),
                 ipv6Address = p.ipv6Address,
                 ipv6PrefixLength = p.ipv6PrefixLength,
                 ipv6LinkLocal = p.ipv6LinkLocal,
@@ -1617,8 +1672,23 @@ object PacketTracerParser {
         }
     }
 
+    private fun inferGatewayFromDhcpStart(startIp: String, maskStr: String): String {
+        val ipParts = startIp.split('.').mapNotNull { it.toLongOrNull() }
+        val maskParts = maskStr.split('.').mapNotNull { it.toLongOrNull() }
+        if (ipParts.size == 4 && maskParts.size == 4) {
+            val ipNum = ipParts.fold(0L) { acc, v -> (acc shl 8) or (v and 0xFFL) }
+            val maskNum = maskParts.fold(0L) { acc, v -> (acc shl 8) or (v and 0xFFL) }
+            if (maskNum != 0L && maskNum != 0xFFFFFFFFL) {
+                val gwNum = ((ipNum and maskNum) + 1L) and 0xFFFFFFFFL
+                return listOf(24, 16, 8, 0).joinToString(".") { ((gwNum shr it) and 0xFFL).toString() }
+            }
+        }
+        return startIp.substringBeforeLast('.') + ".1"
+    }
+
     private fun derivePortName(xmlType: String, counters: MutableMap<String, Int>): String {
         val prefix = when {
+            xmlType.contains("Vlan", true) -> "Vlan"
             xmlType.contains("Management", true) -> "Management"
             xmlType.contains("TenGigabit", true) -> "TenGigabitEthernet"
             xmlType.contains("Gigabit", true) -> "GigabitEthernet"
@@ -1632,7 +1702,8 @@ object PacketTracerParser {
             xmlType.contains("Usb", true) -> "USB"
             else -> "Ethernet"
         }
-        val num = counters.getOrDefault(prefix, 0)
+        val defaultStart = if (prefix == "Vlan") 1 else 0
+        val num = counters.getOrDefault(prefix, defaultStart)
         counters[prefix] = num + 1
         return "$prefix$num"
     }
@@ -1773,16 +1844,76 @@ object PacketTracerParser {
             .joinToString("\n")
     }
 
-    internal fun sanitizeInstructionHtml(rawHtml: String): String {
+    internal fun sanitizeInstructionHtml(
+        rawHtml: String,
+        pixmaps: Map<String, String> = emptyMap()
+    ): String {
         val trimmed = rawHtml.trim()
         if (trimmed.isEmpty()) return ""
         val noScripts = trimmed
             .replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
-            .replace(Regex("src\\s*=\\s*[\"']https?://[^\"']*[\"']", RegexOption.IGNORE_CASE), "src=\"\"")
-        return if (noScripts.contains("<html", ignoreCase = true)) {
-            noScripts
+        val resolvedImages = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE).replace(noScripts) { match ->
+            val tag = match.value
+            val srcMatch = Regex("""\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", RegexOption.IGNORE_CASE).find(tag)
+            val rawSrc = srcMatch?.let { m ->
+                m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }
+            }?.trim().orEmpty()
+            val altMatch = Regex("""\balt\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE).find(tag)
+            val altText = altMatch?.let { m -> m.groupValues[1].ifEmpty { m.groupValues[2] } }?.trim().orEmpty()
+
+            if (rawSrc.startsWith("data:image/", ignoreCase = true)) {
+                tag
+            } else {
+                val cleanedKey = rawSrc
+                    .removePrefix("qrc:")
+                    .removePrefix("file://")
+                    .replace('\\', '/')
+                    .trimStart('/')
+                    .lowercase()
+                val baseKey = cleanedKey.substringAfterLast('/')
+                val mappedDataUri = pixmaps[rawSrc.lowercase()]
+                    ?: pixmaps[cleanedKey]
+                    ?: pixmaps[baseKey]
+                when {
+                    mappedDataUri != null && srcMatch != null -> {
+                        tag.replaceRange(srcMatch.range, "src=\"$mappedDataUri\"")
+                    }
+                    rawSrc.startsWith("http://", ignoreCase = true) ||
+                        rawSrc.startsWith("https://", ignoreCase = true) ||
+                        rawSrc.isEmpty() -> {
+                        val safeAlt = altText
+                            .replace("&", "&amp;")
+                            .replace("<", "&lt;")
+                            .replace(">", "&gt;")
+                        val label = if (safeAlt.isNotEmpty()) {
+                            "Image unavailable offline: $safeAlt"
+                        } else {
+                            "External image unavailable in offline mode"
+                        }
+                        "<div style=\"display:inline-flex;align-items:center;gap:6px;padding:6px 10px;margin:4px 0;border:1px dashed #cbd5e1;border-radius:8px;background:#f8fafc;color:#64748b;font-size:12px;\">&#128247; $label</div>"
+                    }
+                    else -> tag
+                }
+            }
+        }
+
+        val responsiveHeadTags = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">" +
+            "<style>img{max-width:100% !important;height:auto !important;}table{max-width:100%;border-collapse:collapse;}body{word-wrap:break-word;overflow-wrap:anywhere;}</style>"
+
+        return if (resolvedImages.contains("<html", ignoreCase = true)) {
+            val headMatch = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE).find(resolvedImages)
+            if (headMatch != null) {
+                resolvedImages.replaceRange(headMatch.range.last + 1, headMatch.range.last + 1, responsiveHeadTags)
+            } else {
+                val htmlMatch = Regex("<html\\b[^>]*>", RegexOption.IGNORE_CASE).find(resolvedImages)
+                if (htmlMatch != null) {
+                    resolvedImages.replaceRange(htmlMatch.range.last + 1, htmlMatch.range.last + 1, "<head>$responsiveHeadTags</head>")
+                } else {
+                    resolvedImages
+                }
+            }
         } else {
-            "<html><head><meta charset=\"utf-8\"><style>body{font-family:sans-serif;font-size:15px;line-height:1.5;color:#14202B;padding:12px;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #cbd5e1;padding:6px;text-align:left;}</style></head><body>$noScripts</body></html>"
+            "<html><head><meta charset=\"utf-8\">$responsiveHeadTags<style>body{font-family:sans-serif;font-size:15px;line-height:1.5;color:#14202B;padding:12px;}th,td{border:1px solid #cbd5e1;padding:6px;text-align:left;}</style></head><body>$resolvedImages</body></html>"
         }
     }
 
