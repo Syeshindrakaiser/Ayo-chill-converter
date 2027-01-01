@@ -1076,7 +1076,7 @@ fun PacketTracerTopologyCanvas(
 
                     val r = deviceEffectiveRadius(dev, scale, denseMap)
                     val (hw, hh) = deviceVisualHalfExtent(dev, r)
-                    labelGrid.add(Rect(pos.x - hw - 3f, pos.y - hh - 3f, pos.x + hw + 3f, pos.y + hh + 3f), heavy = true)
+                    labelGrid.add(Rect(pos.x - hw - 2f, pos.y - hh - 2f, pos.x + hw + 2f, pos.y + hh + 2f), heavy = true)
 
                     if (isFocused || isPathHalo(inPath, isSrc, isDst, sPos, rPos, isActiveHop)) {
                         val haloColor = when {
@@ -1166,12 +1166,13 @@ fun PacketTracerTopologyCanvas(
                     val padV = if (denseMap) 1.5f else 2f
                     val pillW = nameLayout.size.width + padH * 2f
                     val pillH = nameLayout.size.height + padV * 2f
-                    val gapY = 4f * scale.coerceIn(if (denseMap) 0.5f else 0.75f, 1.15f)
+                    val gapY = 6f * scale.coerceIn(if (denseMap) 0.8f else 0.9f, 1.35f)
+                    val pillMargin = 1.5f
 
                     val belowTL = Offset(meta.pos.x - pillW / 2f, meta.pos.y + meta.hh + gapY)
                     val aboveTL = Offset(meta.pos.x - pillW / 2f, meta.pos.y - meta.hh - gapY - pillH)
-                    val belowRect = Rect(belowTL.x - 2f, belowTL.y - 2f, belowTL.x + pillW + 2f, belowTL.y + pillH + 2f)
-                    val aboveRect = Rect(aboveTL.x - 2f, aboveTL.y - 2f, aboveTL.x + pillW + 2f, aboveTL.y + pillH + 2f)
+                    val belowRect = Rect(belowTL.x - pillMargin, belowTL.y - pillMargin, belowTL.x + pillW + pillMargin, belowTL.y + pillH + pillMargin)
+                    val aboveRect = Rect(aboveTL.x - pillMargin, aboveTL.y - pillMargin, aboveTL.x + pillW + pillMargin, aboveTL.y + pillH + pillMargin)
 
                     val chosenTL: Offset
                     val chosenRect: Rect
@@ -1226,8 +1227,8 @@ fun PacketTracerTopologyCanvas(
                         ) { qSp, col ->
                             TextStyle(fontSize = qSp.sp, fontFamily = FontFamily.Monospace, color = col)
                         }
-                        val modelPos = Offset(meta.pos.x - modelLayout.size.width / 2f, chosenTL.y + pillH + 2f)
-                        val modelRect = Rect(modelPos.x - 2f, modelPos.y - 1f, modelPos.x + modelLayout.size.width + 2f, modelPos.y + modelLayout.size.height + 1f)
+                        val modelPos = Offset(meta.pos.x - modelLayout.size.width / 2f, chosenTL.y + pillH + 3f)
+                        val modelRect = Rect(modelPos.x - 1f, modelPos.y - 1f, modelPos.x + modelLayout.size.width + 1f, modelPos.y + modelLayout.size.height + 1f)
                         if (meta.forceLabel || !labelGrid.hasOverlap(modelRect)) {
                             drawText(modelLayout, topLeft = modelPos)
                             labelGrid.add(modelRect, heavy = true)
