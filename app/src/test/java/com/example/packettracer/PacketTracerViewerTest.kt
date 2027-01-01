@@ -572,5 +572,160 @@ class PacketTracerViewerTest {
         // None of the invalid commands should have mutated the network
         assertFalse(cli.hasEdits())
     }
+
+    @Test
+    fun `pings to L2 switch management SVI and DHCP Access Point succeed across trunks and SVIs`() {
+        val dswB1Config = """
+            hostname DSW-B1
+            ip routing
+            ip dhcp pool B-Mgmt
+             network 10.0.0.16 255.255.255.240
+             default-router 10.0.0.17
+            ip dhcp pool B-PC
+             network 10.3.0.0 255.255.255.0
+             default-router 10.3.0.1
+            interface GigabitEthernet1/0/1
+             switchport trunk native vlan 1000
+             switchport trunk allowed vlan 10,20,30,40,99
+             switchport mode trunk
+            interface GigabitEthernet1/0/2
+             switchport trunk native vlan 1000
+             switchport trunk allowed vlan 10,20,30,40,99
+             switchport mode trunk
+            interface Vlan30
+             ip address 10.3.0.2 255.255.255.0
+             standby 3 ip 10.3.0.1
+            interface Vlan99
+             ip address 10.0.0.18 255.255.255.240
+             standby 1 ip 10.0.0.17
+        """.trimIndent()
+
+        val aswB1Config = """
+            hostname ASW-B1
+            interface GigabitEthernet0/1
+             switchport trunk native vlan 1000
+             switchport trunk allowed vlan 10,20,30,40,99
+             switchport mode trunk
+            interface FastEthernet0/2
+             switchport access vlan 99
+             switchport mode access
+            interface Vlan99
+             ip address 10.0.0.20 255.255.255.240
+            ip default-gateway 10.0.0.17
+        """.trimIndent()
+
+        val aswB2Config = """
+            hostname ASW-B2
+            interface GigabitEthernet0/1
+             switchport trunk native vlan 1000
+             switchport trunk allowed vlan 10,20,30,40,99
+             switchport mode trunk
+            interface FastEthernet0/1
+             switchport access vlan 30
+             switchport mode access
+             switchport voice vlan 20
+        """.trimIndent()
+
+        val dswB1 = PtDevice(
+            index = 0, name = "DSW-B1", rawType = "MultiLayerSwitch", model = "3650-24PS",
+            category = PtDeviceCategory.MULTILAYER_SWITCH, isPoweredOn = true, x = 200f, y = 100f,
+            interfaces = listOf(
+                PtInterface("GigabitEthernet1/0/1", adminUp = true, switchportMode = PtSwitchportMode.TRUNK, nativeVlan = 1000, allowedVlans = setOf(10, 20, 30, 40, 99)),
+                PtInterface("GigabitEthernet1/0/2", adminUp = true, switchportMode = PtSwitchportMode.TRUNK, nativeVlan = 1000, allowedVlans = setOf(10, 20, 30, 40, 99)),
+                PtInterface("Vlan30", "10.3.0.2", "255.255.255.0", adminUp = true, switchportMode = PtSwitchportMode.ROUTED, isSvi = true),
+                PtInterface("Vlan99", "10.0.0.18", "255.255.255.240", adminUp = true, switchportMode = PtSwitchportMode.ROUTED, isSvi = true)
+            ),
+            vlans = listOf(PtVlan(30, "B-PC"), PtVlan(99, "Management")),
+            gateway = null, dnsServer = null, runningConfig = dswB1Config, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = true, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val aswB1 = PtDevice(
+            index = 1, name = "ASW-B1", rawType = "Switch", model = "2960-24TT",
+            category = PtDeviceCategory.SWITCH, isPoweredOn = true, x = 100f, y = 220f,
+            interfaces = listOf(
+                PtInterface("GigabitEthernet0/1", adminUp = true, switchportMode = PtSwitchportMode.TRUNK, nativeVlan = 1000, allowedVlans = setOf(10, 20, 30, 40, 99)),
+                PtInterface("FastEthernet0/2", adminUp = true, switchportMode = PtSwitchportMode.ACCESS, accessVlan = 99),
+                PtInterface("Vlan99", "10.0.0.20", "255.255.255.240", adminUp = true, switchportMode = PtSwitchportMode.ROUTED, isSvi = true)
+            ),
+            vlans = listOf(PtVlan(99, "Management")),
+            gateway = "10.0.0.17", dnsServer = null, runningConfig = aswB1Config, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val aswB2 = PtDevice(
+            index = 2, name = "ASW-B2", rawType = "Switch", model = "2960-24TT",
+            category = PtDeviceCategory.SWITCH, isPoweredOn = true, x = 300f, y = 220f,
+            interfaces = listOf(
+                PtInterface("GigabitEthernet0/1", adminUp = true, switchportMode = PtSwitchportMode.TRUNK, nativeVlan = 1000, allowedVlans = setOf(10, 20, 30, 40, 99)),
+                PtInterface("FastEthernet0/1", adminUp = true, switchportMode = PtSwitchportMode.ACCESS, accessVlan = 30, voiceVlan = 20)
+            ),
+            vlans = listOf(PtVlan(20, "Phones"), PtVlan(30, "PCs"), PtVlan(99, "Management")),
+            gateway = null, dnsServer = null, runningConfig = aswB2Config, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val phone3 = PtDevice(
+            index = 3, name = "Phone3", rawType = "IpPhone", model = "7960",
+            category = PtDeviceCategory.IP_PHONE, isPoweredOn = true, x = 300f, y = 320f,
+            interfaces = listOf(PtInterface("Switch", adminUp = true, dhcpEnabled = true), PtInterface("PC", adminUp = true)),
+            vlans = emptyList(), gateway = null, dnsServer = null, runningConfig = null, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val pc3 = PtDevice(
+            index = 4, name = "PC3", rawType = "Pc", model = "PC-PT",
+            category = PtDeviceCategory.PC, isPoweredOn = true, x = 300f, y = 420f,
+            interfaces = listOf(PtInterface("FastEthernet0", adminUp = true, switchportMode = PtSwitchportMode.ROUTED, dhcpEnabled = true)),
+            vlans = emptyList(), gateway = null, dnsServer = null, runningConfig = null, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+        val lwap2 = PtDevice(
+            index = 5, name = "LWAP2", rawType = "AccessPoint", model = "3702i",
+            category = PtDeviceCategory.ACCESS_POINT, isPoweredOn = true, x = 100f, y = 340f,
+            interfaces = listOf(PtInterface("GigabitEthernet0", adminUp = true, switchportMode = PtSwitchportMode.ROUTED, dhcpEnabled = true)),
+            vlans = emptyList(), gateway = null, dnsServer = null, runningConfig = null, startupConfig = null,
+            staticRoutes = emptyList(), hasIpRouting = false, dynamicRoutingProtocols = emptyList(), hasNat = false
+        )
+
+        val doc = syntheticDoc(
+            devices = listOf(dswB1, aswB1, aswB2, phone3, pc3, lwap2),
+            links = listOf(
+                link(0, 0, "GigabitEthernet1/0/1", 1, "GigabitEthernet0/1"),
+                link(1, 0, "GigabitEthernet1/0/2", 2, "GigabitEthernet0/1"),
+                link(2, 2, "FastEthernet0/1", 3, "Switch"),
+                link(3, 3, "PC", 4, "FastEthernet0"),
+                link(4, 1, "FastEthernet0/2", 5, "GigabitEthernet0")
+            )
+        )
+
+        // PC3 -> ASW-B1 (L2 Switch management SVI on Vlan99)
+        val pcToSw = ConnectivityEstimator.estimate(doc, pc3.index, aswB1.index)
+        assertEquals("PC3 -> ASW-B1 failed: ${pcToSw.code} ${pcToSw.whatHappened} / ${pcToSw.whyItHappened}", ConnectivityVerdict.LIKELY_REACHABLE, pcToSw.verdict)
+
+        // ASW-B1 -> PC3 (Switch originating on Vlan99 across trunk with native vlan 1000)
+        val swToPc = ConnectivityEstimator.estimate(doc, aswB1.index, pc3.index)
+        assertEquals("ASW-B1 -> PC3 failed: ${swToPc.code} ${swToPc.whatHappened} / ${swToPc.whyItHappened}", ConnectivityVerdict.LIKELY_REACHABLE, swToPc.verdict)
+
+        // PC3 -> LWAP2 (Access Point with DHCP lease on Vlan99)
+        val pcToAp = ConnectivityEstimator.estimate(doc, pc3.index, lwap2.index)
+        assertEquals("PC3 -> LWAP2 failed: ${pcToAp.code} ${pcToAp.whatHappened} / ${pcToAp.whyItHappened}", ConnectivityVerdict.LIKELY_REACHABLE, pcToAp.verdict)
+
+        // LWAP2 -> PC3 (Access Point replying via Vlan99 HSRP gateway)
+        val apToPc = ConnectivityEstimator.estimate(doc, lwap2.index, pc3.index)
+        assertEquals("LWAP2 -> PC3 failed: ${apToPc.code} ${apToPc.whatHappened} / ${apToPc.whyItHappened}", ConnectivityVerdict.LIKELY_REACHABLE, apToPc.verdict)
+
+        // If ASW-B1 lacks ip default-gateway, reachability still fails accurately on reply (not NEXT_HOP_DOWN at DSW-B1)
+        val noGwDoc = doc.copy(
+            devices = doc.devices.map { d ->
+                if (d.name == "ASW-B1") {
+                    d.copy(
+                        gateway = null,
+                        runningConfig = aswB1Config.replace("ip default-gateway 10.0.0.17\n", "").replace("\nip default-gateway 10.0.0.17", "")
+                    )
+                } else d
+            }
+        )
+        val noGwRes = ConnectivityEstimator.estimate(noGwDoc, pc3.index, aswB1.index)
+        assertEquals(ConnectivityVerdict.LIKELY_UNREACHABLE, noGwRes.verdict)
+        assertEquals("NO_GATEWAY", noGwRes.code)
+        assertEquals("ASW-B1", noGwRes.device)
+    }
 }
 

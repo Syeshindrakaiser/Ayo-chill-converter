@@ -139,7 +139,7 @@ object PingEngine {
             val primary = if (d.category == PtDeviceCategory.WIRELESS_ROUTER) {
                 addressedIfs.firstOrNull { isPrivateIp(it.ipAddress) } ?: addressedIfs.firstOrNull()
             } else {
-                addressedIfs.firstOrNull()
+                addressedIfs.firstOrNull { it.adminUp != false } ?: addressedIfs.firstOrNull()
             } ?: d.interfaces.firstOrNull()
             val mappedType = when (d.category) {
                 PtDeviceCategory.ROUTER,
@@ -918,10 +918,20 @@ object PingEngine {
                     }
                     val key = "$other/$v"
                     if (!seen.add(key)) continue
-                    // Emit live SVI on L3 multilayer switch for this VLAN
-                    if (d.type == "Router" && other != name) {
+                    // Emit live SVI on L3 multilayer switches and L2 management switches for this VLAN,
+                    // or the management IP of an Access Point reached untagged.
+                    if ((d.type == "Router" || d.type == "Switch") && other != name) {
                         val svi = d.ifs.firstOrNull { sviVlanId(it.name) == v && !it.down && !it.ip.isNullOrBlank() }
-                        if (svi != null) out.add(SegHit(d, svi))
+                        if (svi != null) {
+                            out.add(SegHit(d, svi))
+                        } else if (d.isAccessPoint && t == null) {
+                            val apIf = when {
+                                isIP(inP.ip) && !inP.down -> inP
+                                isIP(d.ip) -> ParsedIf(name = theirs, ip = d.ip, mask = d.mask)
+                                else -> null
+                            }
+                            if (apIf != null) out.add(SegHit(d, apIf))
+                        }
                     }
                     for ((sp, nb, nbPort) in links(other)) {
                         if (nb == n && normIfName(nbPort) == normIfName(mine)) continue
@@ -1250,21 +1260,39 @@ object PingEngine {
         if (from.type != "Router") {
             if (!n.on(from)) return fail("POWER_OFF", from, "${from.name} is off", "Power is off.", "Turn on ${from.name}.")
             if (n.links(from.name).isEmpty()) return fail("NO_CABLE", from, "${from.name} has no cable", "No link exists.", "Connect a cable.")
-            val local = same(from.ip, pkt.dst, from.mask)
+            val hasAnySvi = from.type == "Switch" && from.ifs.any { n.isSvi(it.name) && !it.ip.isNullOrBlank() }
+            val activeSvi = if (hasAnySvi) {
+                from.ifs.firstOrNull { n.isSvi(it.name) && !it.down && it.matchesIp(pkt.src) }
+                    ?: from.ifs.firstOrNull { n.isSvi(it.name) && !it.down && !it.ip.isNullOrBlank() }
+                    ?: run {
+                        val shutSvi = from.ifs.first { n.isSvi(it.name) && !it.ip.isNullOrBlank() }
+                        return fail(
+                            "SHUTDOWN", from,
+                            "${from.name} ${shutSvi.name} is shut down",
+                            "Management interface ${shutSvi.name} on ${from.name} is administratively down.",
+                            "Run \"no shutdown\" on ${from.name} ${shutSvi.name}.",
+                            "interface ${shutSvi.name} / shutdown"
+                        )
+                    }
+            } else null
+            val originIp = activeSvi?.ip ?: from.ip
+            val originMask = activeSvi?.mask ?: from.mask
+            val local = same(originIp, pkt.dst, originMask)
             val hop = if (local) pkt.dst else from.gw
             if (!isIP(hop)) return fail("NO_GATEWAY", from, "${from.name} has no gateway", "${pkt.dst} is on another network.", "Set the default gateway.")
-            if (!same(from.ip, hop, from.mask)) {
+            if (!same(originIp, hop, originMask)) {
                 val noL3Hint = if (n.routers.isEmpty()) " Note: there is no router or L3 switch in this topology for inter-VLAN routing." else ""
                 return fail(
                     "GATEWAY_SUBNET",
                     from,
                     "Gateway is outside the subnet",
-                    "$hop is not in the network of ${from.ip} ${from.mask}.$noL3Hint",
+                    "$hop is not in the network of $originIp $originMask.$noL3Hint",
                     "Fix the IP, mask or gateway."
                 )
             }
-            val next = n.segment(from.name, null, null).firstOrNull { it.ifc.matchesIp(hop) }
-                ?: return (explainL2Block(n, from, hop!!, local, path) ?: fail(
+            val segHits = if (activeSvi != null) n.seg(from, activeSvi) else n.segment(from.name, null, null)
+            val next = segHits.firstOrNull { it.ifc.matchesIp(hop) }
+                ?: return (explainL2Block(n, from, hop!!, local, path, activeSvi?.let { n.sviVlanId(it.name) }) ?: fail(
                     if (local) "HOST_UNREACHABLE" else "GATEWAY_UNREACHABLE",
                     from,
                     "${from.name} cannot reach $hop",
@@ -1369,7 +1397,8 @@ object PingEngine {
         from: ParsedDev,
         targetIp: String,
         local: Boolean,
-        basePath: List<String>
+        basePath: List<String>,
+        originSviVlan: Int? = null
     ): SendOutcome.Stop? {
         val targetDev = n.dev.values.firstOrNull { d ->
             d.name != from.name && (d.ip == targetIp || d.ifs.any { it.matchesIp(targetIp) })
@@ -1377,11 +1406,10 @@ object PingEngine {
         val targetName = targetDev?.name ?: targetIp
 
         // Find the VLAN & switch path originating from `from`
-        var startVlan: Int? = null
+        var startVlan: Int? = originSviVlan
         val visitedSw = mutableSetOf<String>()
         val parent = mutableMapOf<String, String?>()
         val q = ArrayDeque<Triple<String, String?, Int?>>()
-        q.add(Triple(from.name, null, null))
         parent[from.name] = null
 
         data class L2FailureCandidate(
@@ -1409,6 +1437,56 @@ object PingEngine {
         val trunkModeBlocks = mutableListOf<L2FailureCandidate>()
         val nativeBlocks = mutableListOf<L2FailureCandidate>()
         val downBlocks = mutableListOf<L2FailureCandidate>()
+
+        if (originSviVlan != null) {
+            visitedSw.add("${from.name}/$originSviVlan")
+            for ((sp, nb, nbPort) in n.links(from.name)) {
+                val o = n.iface(from, sp) ?: ParsedIf(name = sp)
+                val farDev = n.dev[nb]
+                if (o.down) {
+                    if (nb == targetName || farDev?.type == "Switch" || targetDev == null) {
+                        downBlocks.add(
+                            L2FailureCandidate(
+                                code = "SHUTDOWN",
+                                devName = from.name,
+                                what = "${from.name} ${o.name} is shut down",
+                                why = "Interface ${o.name} on ${from.name} is administratively down.",
+                                how = "Run \"no shutdown\" on ${from.name} ${o.name}.",
+                                line = "interface ${o.name} / shutdown",
+                                path = listOf(from.name)
+                            )
+                        )
+                    }
+                    continue
+                }
+                val far = n.iface(farDev, nbPort)
+                val oTrunk = o.mode == "trunk" ||
+                    (o.mode == null && farDev != null && (farDev.type == "Switch" || farDev.ifs.any { n.isSvi(it.name) }) && far?.mode == "trunk")
+                if (oTrunk) {
+                    if (!n.allows(o, originSviVlan)) {
+                        trunkAllowsBlocks.add(
+                            L2FailureCandidate(
+                                code = "VLAN_NOT_ALLOWED",
+                                devName = from.name,
+                                what = "VLAN $originSviVlan blocked on ${from.name} ${o.name}",
+                                why = "${from.name} ${o.name} trunk allowed VLAN list excludes VLAN $originSviVlan.",
+                                how = "Run \"switchport trunk allowed vlan add $originSviVlan\" on ${from.name} ${o.name}.",
+                                line = "interface ${o.name}",
+                                path = listOf(from.name)
+                            )
+                        )
+                    } else {
+                        q.add(Triple(from.name, sp, if (originSviVlan == o.native) null else originSviVlan))
+                    }
+                } else if (o.access == originSviVlan) {
+                    q.add(Triple(from.name, sp, null))
+                } else if (farDev?.isIpPhone == true && o.voice != 1 && o.voice == originSviVlan) {
+                    q.add(Triple(from.name, sp, originSviVlan))
+                }
+            }
+        } else {
+            q.add(Triple(from.name, null, null))
+        }
 
         var guard = 0
         while (q.isNotEmpty() && guard++ < 1000) {
@@ -1569,9 +1647,11 @@ object PingEngine {
             }
         }
 
-        // Determine target's VLAN if target is an access host on a switch
+        // Determine target's VLAN if target is an access host or L2 switch SVI
         val targetVlan: Int? = if (targetDev != null && targetDev.type != "Router") {
-            n.links(targetDev.name).firstNotNullOfOrNull { (_, nb, nbPort) ->
+            val targetSviVlan = targetDev.ifs.firstOrNull { n.isSvi(it.name) && !it.down && it.matchesIp(targetIp) }
+                ?.let { n.sviVlanId(it.name) }
+            targetSviVlan ?: n.links(targetDev.name).firstNotNullOfOrNull { (_, nb, nbPort) ->
                 val sw = n.dev[nb]
                 val swIf = n.iface(sw, nbPort)
                 when {
@@ -1718,11 +1798,11 @@ object PingEngine {
             val from = n.dev[fromName]
                 ?: return res(false, "APP", "BAD_DEVICE", fromName, "Unknown source", "No device has that name.", "Pick a device from the list.")
             val target = n.dev[to]
-            val targetRouterIps = if (!isIP(to) && target?.type == "Router") {
+            val targetMultiIps = if (!isIP(to) && (target?.type == "Router" || (target?.type == "Switch" && target.ifs.any { n.isSvi(it.name) && !it.ip.isNullOrBlank() }))) {
                 n.up(target).mapNotNull { it.ip }.distinct()
             } else emptyList()
             val dst = if (isIP(to)) to else target?.let {
-                if (it.type == "Router") targetRouterIps.firstOrNull() ?: it.ip else it.ip
+                if (targetMultiIps.isNotEmpty()) targetMultiIps.first() else it.ip
             }
             val src = if (from.type == "Router") null else from.ip
             if (!isIP(dst)) {
@@ -1828,7 +1908,7 @@ object PingEngine {
                 return res(true, null, "OK", "", "Ping success", whyText, "", goOk.path, bypassedLines = bypassed.toList())
             }
 
-            val candidates = if (targetRouterIps.size > 1) targetRouterIps else listOf(dst!!)
+            val candidates = if (targetMultiIps.size > 1) targetMultiIps else listOf(dst!!)
             var bestResult = runAttempt(candidates.first())
             if (bestResult.ok != true && candidates.size > 1) {
                 for (altIp in candidates.drop(1)) {
