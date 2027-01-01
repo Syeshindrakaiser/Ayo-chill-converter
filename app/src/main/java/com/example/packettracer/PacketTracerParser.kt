@@ -1722,13 +1722,14 @@ object PacketTracerParser {
             (t.contains("wireless") && t.contains("router")) || t.contains("home router") || m.contains("wrt") || m.contains("home") -> PtDeviceCategory.WIRELESS_ROUTER
             m.contains("wlc") || t.contains("wlc") || (t.contains("wireless") && t.contains("controller")) ||
                 m.contains("3504") || m.contains("2504") || m.contains("5508") || m.contains("5520") || m.contains("9800") -> PtDeviceCategory.WLC
-            t.contains("accesspoint") || t.contains("access point") || m.contains("ap-pt") ||
-                m.contains("3702") || m.contains("lap") || m.contains("lwap") || t.startsWith("ap") -> PtDeviceCategory.ACCESS_POINT
+            t.contains("laptop") || m.contains("laptop") -> PtDeviceCategory.LAPTOP
+            t.contains("accesspoint") || t.contains("access point") || m == "ap-pt" || m.startsWith("ap-") ||
+                m.contains("3702") || m == "lap" || m.startsWith("lap-") || m.contains("air-lap") ||
+                m.contains("lwap") || t.startsWith("ap") -> PtDeviceCategory.ACCESS_POINT
             t.contains("modem") || m.contains("modem") -> PtDeviceCategory.MODEM
             t.contains("router") -> PtDeviceCategory.ROUTER
             t.contains("switch") || t.contains("bridge") -> PtDeviceCategory.SWITCH
             t.contains("server") -> PtDeviceCategory.SERVER
-            t.contains("laptop") -> PtDeviceCategory.LAPTOP
             t == "pc" || m.startsWith("pc") || t.contains("wireless end device") -> PtDeviceCategory.PC
             t.contains("firewall") || m.contains("asa") -> PtDeviceCategory.FIREWALL
             t.contains("cloud") || t.contains("wan") -> PtDeviceCategory.CLOUD

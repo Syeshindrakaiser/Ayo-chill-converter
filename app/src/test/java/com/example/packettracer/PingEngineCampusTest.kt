@@ -709,8 +709,7 @@ class PingEngineCampusTest {
                   <DEVICE>
                     <ENGINE>
                       <NAME>LWAP1</NAME>
-                      <TYPE translate="true">Access Point</TYPE>
-                      <SAVE_REF_ID>AccessPoint-PT</SAVE_REF_ID>
+                      <TYPE model="3702i" customModel="">AccessPoint</TYPE>
                       <POWER>true</POWER>
                       <MODULE>
                         <SLOT>
@@ -724,8 +723,7 @@ class PingEngineCampusTest {
                   <DEVICE>
                     <ENGINE>
                       <NAME>Laptop1</NAME>
-                      <TYPE translate="true">Laptop</TYPE>
-                      <SAVE_REF_ID>Laptop-PT</SAVE_REF_ID>
+                      <TYPE model="Laptop-PT" customModel="">Laptop</TYPE>
                       <POWER>true</POWER>
                       <MODULE>
                         <SLOT>
@@ -754,6 +752,8 @@ class PingEngineCampusTest {
             strippedSections = emptyList()
         )
         val doc = PacketTracerParser.parse("campus.pka", decoded)
+        assertEquals(PtDeviceCategory.ACCESS_POINT, doc.devices.first { it.name == "LWAP1" }.category)
+        assertEquals(PtDeviceCategory.LAPTOP, doc.devices.first { it.name == "Laptop1" }.category)
         assertTrue(
             "Expected synthesized wireless link between Laptop1 and LWAP1, got: ${doc.links}",
             doc.links.any { l ->

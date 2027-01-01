@@ -2,13 +2,19 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SaveAs
@@ -17,9 +23,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -517,34 +527,7 @@ fun PacketTracerViewerDialog(
                                     estimateAsync(sourceIdx, destIdx, forceBestEffort = true, animateOnTopology = false)
                                 }
                             )
-                            PtViewerTab.XML -> Column(Modifier.fillMaxSize().background(Color.White)) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().padding(8.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFFF8FAFC)
-                                ) {
-                                    Text(
-                                        text = buildString {
-                                            append("Pipeline: ${doc.pipelineUsed} · ")
-                                            append("Raw XML: ${doc.rawXmlCharCount / 1024} KB · ")
-                                            append("Sanitized: ${doc.sanitizedXmlTotalChars / 1024} KB")
-                                            if (doc.sanitizedXmlTotalChars > doc.sanitizedXml.length) {
-                                                append(" (showing preview)")
-                                            }
-                                            if (doc.strippedSections.isNotEmpty()) {
-                                                append(" · Stripped: ${doc.strippedSections.joinToString(", ")}")
-                                            }
-                                        },
-                                        modifier = Modifier.padding(10.dp),
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF475569)
-                                    )
-                                }
-                                TextPad(
-                                    text = doc.sanitizedXml,
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
-                                )
-                            }
+                            PtViewerTab.XML -> PacketTracerXmlPane(doc = doc)
                         }
                     }
                 }
@@ -594,6 +577,163 @@ fun PacketTracerViewerDialog(
                 }
                 }
             }
+        }
+    }
+}
+
+/**
+ * XML tab with a compact-by-default, collapsible, and drag-resizable metadata header
+ * so long stripped-section lists never crowd out the XML viewer.
+ */
+@Composable
+private fun PacketTracerXmlPane(doc: PtDocument) {
+    val density = LocalDensity.current
+    val previewSuffix = if (doc.sanitizedXmlTotalChars > doc.sanitizedXml.length) " (preview)" else ""
+    val strippedCount = doc.strippedSections.size
+    val compactSummary = buildString {
+        append("${doc.pipelineUsed} · ${doc.rawXmlCharCount / 1024}→${doc.sanitizedXmlTotalChars / 1024} KB$previewSuffix")
+        if (strippedCount > 0) append(" · $strippedCount stripped")
+    }
+    val fullDetails = buildString {
+        append("Pipeline: ${doc.pipelineUsed} · ")
+        append("Raw XML: ${doc.rawXmlCharCount / 1024} KB · ")
+        append("Sanitized: ${doc.sanitizedXmlTotalChars / 1024} KB")
+        if (doc.sanitizedXmlTotalChars > doc.sanitizedXml.length) {
+            append(" (showing preview)")
+        }
+        if (strippedCount > 0) {
+            append("\nStripped ($strippedCount): ${doc.strippedSections.joinToString(", ")}")
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.White)
+    ) {
+        val minHeaderDp = 58f
+        val defaultExpandedDp = 180f
+        val maxHeaderDp = (maxHeight.value * 0.55f).coerceAtLeast(minHeaderDp + 40f)
+        var headerHeightDp by remember(doc) { mutableFloatStateOf(minHeaderDp) }
+        val isExpanded = headerHeightDp > minHeaderDp + 16f
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 4.dp)
+                    .height(headerHeightDp.coerceIn(minHeaderDp, maxHeaderDp).dp)
+                    .testTag("pt_xml_meta_card"),
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFF8FAFC)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (!isExpanded) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clickable { headerHeightDp = defaultExpandedDp.coerceAtMost(maxHeaderDp) }
+                                .padding(start = 10.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = compactSummary,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 11.sp,
+                                color = Color(0xFF475569),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { headerHeightDp = defaultExpandedDp.coerceAtMost(maxHeaderDp) },
+                                modifier = Modifier.testTag("pt_xml_meta_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandMore,
+                                    contentDescription = "Expand XML summary",
+                                    tint = Color(0xFF475569),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { headerHeightDp = minHeaderDp }
+                                .padding(start = 10.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "XML Info & Stripped Sections",
+                                modifier = Modifier.weight(1f),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF0F172A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { headerHeightDp = minHeaderDp },
+                                modifier = Modifier.testTag("pt_xml_meta_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandLess,
+                                    contentDescription = "Collapse XML summary",
+                                    tint = Color(0xFF475569),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = fullDetails,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = Color(0xFF475569)
+                        )
+                    }
+
+                    // Slim drag grip on the bottom edge of the summary card
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .pointerInput(maxHeaderDp, density) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    val deltaDp = dragAmount / density.density
+                                    headerHeightDp = (headerHeightDp + deltaDp).coerceIn(minHeaderDp, maxHeaderDp)
+                                }
+                            }
+                            .semantics { contentDescription = "Drag to resize XML info header" }
+                            .testTag("pt_xml_meta_resize_handle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(38.dp)
+                                .height(3.dp)
+                                .background(Color(0xFFCBD5E1), RoundedCornerShape(2.dp))
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
+
+            TextPad(
+                text = doc.sanitizedXml,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            )
         }
     }
 }
