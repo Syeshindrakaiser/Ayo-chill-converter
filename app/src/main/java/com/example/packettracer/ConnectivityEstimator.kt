@@ -241,7 +241,11 @@ object ConnectivityEstimator {
                 )
             }
 
-            val engineRes = session.ping(source.name, dest.name)
+            val rawRes = session.ping(source.name, dest.name)
+            // Read the activity instructions before reporting a failure
+            val engineRes = if (rawRes.ok == true) rawRes else rawRes.copy(
+                why = Explain.note(doc, rawRes.ok == null || rawRes.source.equals("APP", true), rawRes.code, rawRes.device) + "\n" + rawRes.why
+            )
 
             val pathDeviceIndices = mapPathDevices(doc, ctx, engineRes.path, sourceIndex, destIndex)
             val pathLinkIndices = mapPathLinks(ctx, pathDeviceIndices)

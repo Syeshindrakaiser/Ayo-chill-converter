@@ -176,7 +176,11 @@ fun PacketTracerDiagnoseDialog(
             completionHandle.dispose()
         }
     }
-    val issues = diagnoseState?.first ?: emptyList()
+    val issues = remember(diagnoseState, doc) {
+        diagnoseState?.first.orEmpty().map {
+            it.copy(how = it.how + "\n" + com.example.packettracer.Explain.note(doc, it.source == "APP", it.code, it.device))
+        }
+    }
     val bypassedCount = diagnoseState?.second ?: 0
     val isLoadingDiagnose = cli == null || diagnoseState == null
     val isUnconfiguredNetwork = remember(activeNet, rev) {

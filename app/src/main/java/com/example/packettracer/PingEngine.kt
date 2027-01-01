@@ -299,7 +299,8 @@ object PingEngine {
                 ip = primary?.ipAddress?.trim()?.takeIf { it.isNotEmpty() },
                 mask = primary?.subnetMask?.trim()?.takeIf { it.isNotEmpty() },
                 gw = (d.gateway ?: primary?.gateway)?.trim()?.takeIf { it.isNotEmpty() },
-                dhcp = d.interfaces.any { it.dhcpEnabled },
+                dhcp = d.interfaces.any { it.dhcpEnabled } ||
+                    (d.category == PtDeviceCategory.ACCESS_POINT && primary?.ipAddress.isNullOrBlank()),
                 passThroughL2 = d.category == PtDeviceCategory.IP_PHONE,
                 isWirelessRouter = d.category == PtDeviceCategory.WIRELESS_ROUTER,
                 isIpPhone = d.category == PtDeviceCategory.IP_PHONE,
@@ -2665,7 +2666,13 @@ object PingEngine {
                             if (!r.proto.containsKey(p) || !d.proto.containsKey(p)) continue
                             val a = n.match(r, p, i)
                             val b = n.match(d, p, ifc)
+                            // A provider-facing link reached by a default route does not belong in the protocol
+                            val edgeSide = if (a == null) r to i else d to ifc
+                            val isEdge = (a == null) != (b == null) && edgeSide.first.statics.any {
+                                it.net == "0.0.0.0" && (it.exit == edgeSide.second.name || same(it.via, edgeSide.second.ip, edgeSide.second.mask))
+                            }
                             when {
+                                isEdge -> Unit
                                 a == null && b == null -> Unit
                                 a == null || b == null -> add(
                                     "NOT_ADVERTISED",
