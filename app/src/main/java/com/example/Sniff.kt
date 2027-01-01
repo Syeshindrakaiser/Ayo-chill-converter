@@ -9,7 +9,9 @@ import java.util.zip.ZipFile
 internal fun sniffExt(h: ByteArray): String? {
     val s = String(h, Charsets.ISO_8859_1)
     fun at(i: Int, m: String) = s.startsWith(m, i)
-    val start = s.take(200).trimStart().lowercase()
+    fun bytesAt(i: Int, vararg b: Int): Boolean =
+        h.size >= i + b.size && b.indices.all { (h[i + it].toInt() and 0xFF) == b[it] }
+    val start = s.take(256).trimStart().lowercase()
     return when {
         at(0, "%PDF") -> "pdf"
         at(0, "\u0089PNG") -> "png"
@@ -37,17 +39,35 @@ internal fun sniffExt(h: ByteArray): String? {
         at(0, "0&\u00B2u") -> "wmv"
         at(0, "\u0000\u0000\u0001\u00BA") || (at(0, "G") && at(188, "G") && at(376, "G")) -> "mpg"
         at(0, "PK\u0003\u0004") || at(0, "PK\u0005\u0006") || at(0, "PK\u0007\u0008") -> "zip"
-        at(0, "\u00D0\u00CF\u0011\u00E0\u00A1\u00B1\u001A\u00E1") -> "ole"
-        at(0, "\u001F\u008B") -> "gz"
+        bytesAt(0, 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1) -> "ole"
+        bytesAt(0, 0x1F, 0x8B) -> "gz"
         at(0, "BZh") -> "bz2"
-        at(0, "\u00FD7zXZ") -> "xz"
-        at(0, "7z\u00BC\u00AF") -> "7z"
+        bytesAt(0, 0xFD, 0x37, 0x7A, 0x58, 0x5A) -> "xz"
+        bytesAt(0, 0x37, 0x7A, 0xBC, 0xAF) -> "7z"
         at(0, "Rar!") -> "rar"
         at(257, "ustar") -> "tar"
         at(0, "SQLite format 3") -> "db"
+        bytesAt(0, 0xD9, 0xD5, 0x05, 0xF9, 0x20, 0xA1, 0x63, 0xD7) -> "dbjournal"
+        bytesAt(0, 0x37, 0x7F, 0x06, 0x82) || bytesAt(0, 0x37, 0x7F, 0x06, 0x83) -> "dbwal"
+        at(0, "GGUF") -> "gguf"
+        bytesAt(0, 0xFE, 0xED, 0xFE, 0xED) -> "jks"
+        bytesAt(0, 0xCE, 0xCE, 0xCE, 0xCE) -> "jceks"
         at(0, "{\\rtf") -> "rtf"
-        start.startsWith("<!doctype html") || start.startsWith("<html") -> "html"
+        start.removePrefix("\u00ef\u00bb\u00bf").trimStart().let { clean ->
+            clean.startsWith("<!doctype html") ||
+                clean.startsWith("<html") ||
+                (clean.startsWith("<!--") && (clean.contains("<!doctype html") || clean.contains("<html"))) ||
+                (clean.startsWith("<?xml") && clean.contains("<html")) ||
+                clean.startsWith("<head") ||
+                clean.startsWith("<body") ||
+                clean.startsWith("<meta ") ||
+                clean.startsWith("<script") ||
+                clean.startsWith("<style")
+        } -> "html"
         start.startsWith("<svg") -> "svg"
+        start.contains("<relationships") && (start.startsWith("<?xml") || start.startsWith("<relationships")) -> "rels"
+        start.startsWith("<packettracer") || (start.startsWith("<?xml") && start.contains("<packettracer")) -> "pkt"
+        start.startsWith("<?xml") -> "xml"
         else -> null
     }
 }

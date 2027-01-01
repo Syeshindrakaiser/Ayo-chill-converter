@@ -1,0 +1,742 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.example.packettracer.AutoFix
+import com.example.packettracer.DiagnoseIssue
+import com.example.packettracer.PingEngine
+import com.example.packettracer.PingEngineResult
+import com.example.packettracer.PtCli
+import com.example.packettracer.PtDocument
+
+/**
+ * Modal dialog displaying all issues found by [PingEngine.diagnose], separated clearly
+ * by [PKA] (activity config) vs [APP] (engine limitation / crash), plus a Best-Effort
+ * toggle to overcome unsimulated-feature stops.
+ */
+@Composable
+fun PacketTracerDiagnoseDialog(
+    doc: PtDocument,
+    bestEffort: Boolean,
+    onToggleBestEffort: (Boolean) -> Unit,
+    onOpenDevice: (String) -> Unit,
+    onDismiss: () -> Unit,
+    pingSourceIndex: Int? = null,
+    pingDestIndex: Int? = null,
+    sharedCli: PtCli? = null,
+    externalWriteMode: Boolean? = null,
+    onToggleWriteMode: ((Boolean) -> Unit)? = null,
+    onNetworkEdited: (() -> Unit)? = null
+) {
+    val producedCli by produceState<PtCli?>(initialValue = sharedCli, doc, sharedCli) {
+        value = sharedCli ?: withContext(Dispatchers.Default) { PtCli.forDoc(doc) }
+    }
+    val cli = sharedCli ?: producedCli
+    val net = cli?.original
+    var rev by remember { mutableIntStateOf(0) }
+    var showCli by remember { mutableStateOf(false) }
+    var localWriteMode by remember(cli) { mutableStateOf(cli?.writeMode ?: false) }
+    val writeMode = externalWriteMode ?: localWriteMode
+    var status by remember { mutableStateOf("") }
+    var autoFixBusy by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var autoFixResult by remember(net) { mutableStateOf<AutoFix.Result?>(null) }
+    val activeNet = remember(cli, rev) { cli?.net }
+    val fileBadgeLabel = if (doc.isActivity) "PKA" else "PKT"
+    val pingPair = remember(doc, pingSourceIndex, pingDestIndex) {
+        val srcName = pingSourceIndex?.let { doc.devices.getOrNull(it)?.name }
+            ?: doc.devices.firstOrNull { it.category.name in setOf("PC", "LAPTOP", "SERVER") }?.name
+            ?: doc.devices.firstOrNull()?.name
+        val dstName = pingDestIndex?.let { doc.devices.getOrNull(it)?.name }
+            ?: doc.devices.lastOrNull { it.name != srcName && it.category.name in setOf("PC", "LAPTOP", "SERVER") }?.name
+            ?: doc.devices.firstOrNull { it.name != srcName }?.name
+        if (srcName != null && dstName != null) srcName to dstName else null
+    }
+    val fixedPingResult by produceState<PingEngineResult?>(
+        initialValue = null,
+        autoFixResult,
+        activeNet,
+        rev,
+        pingPair,
+        bestEffort
+    ) {
+        val currentNet = activeNet
+        val fixed = autoFixResult
+        val pair = pingPair
+        value = if (fixed == null || currentNet == null || pair == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                try {
+                    PingEngine.ping(currentNet, pair.first, pair.second, bestEffort = bestEffort)
+                } catch (e: Throwable) {
+                    PingEngineResult(
+                        ok = null,
+                        source = "APP",
+                        code = "APP_CRASH",
+                        device = "",
+                        line = "",
+                        what = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName,
+                        why = "Error while rerunning ping on the fixed copy.",
+                        how = "Report this text with the file.",
+                        path = emptyList()
+                    )
+                }
+            }
+        }
+    }
+    val diagnoseState by produceState<Pair<List<DiagnoseIssue>, Int>?>(
+        initialValue = null,
+        activeNet,
+        rev,
+        bestEffort
+    ) {
+        val currentNet = activeNet
+        value = if (currentNet == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                val found = try {
+                    PingEngine.diagnose(currentNet, bestEffort = bestEffort)
+                } catch (e: Throwable) {
+                    listOf(
+                        DiagnoseIssue(
+                            source = "APP",
+                            code = "APP_CRASH",
+                            device = "",
+                            what = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName,
+                            how = "Report this text with the file."
+                        )
+                    )
+                }
+                val bypassed = if (bestEffort) PingEngine.countUnsupportedLines(currentNet) else 0
+                found to bypassed
+            }
+        }
+    }
+    val issues = diagnoseState?.first ?: emptyList()
+    val bypassedCount = diagnoseState?.second ?: 0
+    val isLoadingDiagnose = cli == null || diagnoseState == null
+    val pkaCount = remember(issues) { issues.count { it.source == "PKA" } }
+    val appCount = remember(issues) { issues.count { it.source != "PKA" } }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 620.dp)
+                .fillMaxHeight(0.88f),
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFFF8FAFC),
+            shadowElevation = 12.dp
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header
+                Surface(color = Color.White, shadowElevation = 2.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.HealthAndSafety,
+                            contentDescription = null,
+                            tint = Color(0xFF1D4ED8),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Network Diagnose",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F172A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SourceBadgePill(source = "PKA", text = "$fileBadgeLabel: $pkaCount")
+                                SourceBadgePill(source = "APP", text = "APP: $appCount")
+                            }
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("pt_diagnose_close")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close diagnose")
+                        }
+                    }
+                }
+
+                // Best-Effort mode toggle card (overcome unsimulated limits)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (bestEffort) Color(0xFFFEF3C7) else Color.White,
+                    border = BorderStroke(1.dp, if (bestEffort) Color(0xFFF59E0B) else Color(0xFFE2E8F0))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = if (bestEffort) Color(0xFFB45309) else Color(0xFF475569),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Best-Effort Mode (Bypass Limits)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F172A)
+                            )
+                            Text(
+                                text = if (bestEffort && bypassedCount > 0) {
+                                    "Bypassing $bypassedCount remaining unsimulated line(s) (e.g. BGP, PBR, VRF)."
+                                } else {
+                                    "Skip remaining unsimulated lines (e.g. BGP, PBR, QoS, VRF) instead of halting."
+                                },
+                                fontSize = 11.sp,
+                                color = if (bestEffort) Color(0xFF92400E) else Color(0xFF475569),
+                                fontWeight = if (bestEffort) FontWeight.Medium else FontWeight.Normal,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Switch(
+                            checked = bestEffort,
+                            onCheckedChange = onToggleBestEffort,
+                            modifier = Modifier.testTag("pt_diagnose_best_effort_switch")
+                        )
+                    }
+                }
+
+                // Safe in-memory Auto Fix & Reset actions (.pka file is never modified)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        enabled = !autoFixBusy && cli != null,
+                        onClick = {
+                            val currentCli = cli ?: return@Button
+                            autoFixBusy = true
+                            scope.launch {
+                                val applied = withContext(Dispatchers.Default) {
+                                    AutoFix.apply(currentCli, bestEffort)
+                                }
+                                autoFixResult = applied
+                                autoFixBusy = false
+                                rev++
+                                onNetworkEdited?.invoke()
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("pt_diagnose_auto_fix_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D4ED8))
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoFixHigh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (autoFixBusy) "Fixing..." else "Auto Fix", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    if (autoFixResult != null || (cli?.hasEdits() == true)) {
+                        OutlinedButton(
+                            onClick = {
+                                cli?.reset()
+                                autoFixResult = null
+                                status = ""
+                                rev++
+                                onNetworkEdited?.invoke()
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("pt_diagnose_reset_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reset", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        enabled = cli != null,
+                        onClick = { showCli = !showCli },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("pt_diagnose_cli_button")
+                    ) {
+                        Text(if (showCli) "Issues" else "CLI")
+                    }
+                    Text(
+                        text = if (writeMode) "Read / Write" else "Read-Only",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (writeMode) Color(0xFF1D4ED8) else Color(0xFF475569)
+                    )
+                    Switch(
+                        checked = writeMode,
+                        enabled = cli != null,
+                        onCheckedChange = { enabled ->
+                            localWriteMode = enabled
+                            cli?.writeMode = enabled
+                            onToggleWriteMode?.invoke(enabled)
+                        },
+                        modifier = Modifier.testTag("pt_diagnose_write_switch")
+                    )
+                    TextButton(
+                        enabled = cli != null,
+                        onClick = {
+                            val currentCli = cli ?: return@TextButton
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(currentCli.script()))
+                            status = "Commands copied"
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Copy") }
+                    TextButton(
+                        enabled = writeMode && cli != null && net != null && cli.hasEdits(),
+                        onClick = {
+                            val currentCli = cli ?: return@TextButton
+                            val origNet = net ?: return@TextButton
+                            status = "Saving..."
+                            val changed = currentCli.net
+                            scope.launch {
+                                status = withContext(Dispatchers.IO) {
+                                    com.example.packettracer.PkaSave.save(context.applicationContext, doc, origNet, changed, bestEffort)
+                                }
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Save") }
+                }
+                if (status.isNotEmpty()) Text(status, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp))
+
+                if (showCli && cli != null) {
+                    PacketTracerCliPanel(
+                        cli = cli,
+                        onChanged = {
+                            rev++
+                            onNetworkEdited?.invoke()
+                        },
+                        writeMode = writeMode,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = 8.dp)
+                    )
+                } else if (isLoadingDiagnose) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator()
+                            Text("Analyzing network configuration...", fontSize = 12.5.sp, color = Color(0xFF475569))
+                        }
+                    }
+                } else if (issues.isEmpty() && autoFixResult == null) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF0E8A5F),
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "No configuration problems found",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = Color(0xFF0F172A)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "All checks in pingEngine v2 diagnose passed for ${doc.devices.size} devices.",
+                            fontSize = 12.5.sp,
+                            color = Color(0xFF475569)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("pt_diagnose_list"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        autoFixResult?.let { fixed ->
+                            item(key = "auto_fix_summary") {
+                                AutoFixSummaryCard(
+                                    changes = fixed.changes,
+                                    fileExtension = if (doc.isActivity) ".pka" else ".pkt",
+                                    hasRemainingIssues = issues.isNotEmpty(),
+                                    pingPair = pingPair,
+                                    pingResult = fixedPingResult
+                                )
+                            }
+                        }
+                        if (issues.isEmpty()) {
+                            item(key = "no_issues_after_fix") {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFDFF5EC),
+                                    border = BorderStroke(1.dp, Color(0xFF86EFAC))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = Color(0xFF0E8A5F),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            "No configuration problems remain on the in-memory fixed copy.",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF065F46)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(issues) { issue ->
+                                DiagnoseIssueCard(
+                                    issue = issue,
+                                    fileBadgeLabel = fileBadgeLabel,
+                                    canInspect = issue.device.isNotBlank() && doc.devices.any { it.name == issue.device },
+                                    onInspect = {
+                                        onDismiss()
+                                        onOpenDevice(issue.device)
+                                    }
+                                )
+                            }
+                        }
+                        item { Spacer(Modifier.height(8.dp)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoFixSummaryCard(
+    changes: List<String>,
+    fileExtension: String,
+    hasRemainingIssues: Boolean,
+    pingPair: Pair<String, String>?,
+    pingResult: PingEngineResult?
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("pt_diagnose_auto_fix_summary"),
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFFEFF6FF),
+        border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "Auto Fix Applied (${changes.size} change${if (changes.size == 1) "" else "s"})",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1E3A8A)
+                )
+                SourceBadgePill(source = "MEM", text = "IN-MEMORY")
+            }
+            Text(
+                "Original $fileExtension file is unchanged. Tap Reset to restore.",
+                fontSize = 11.sp,
+                color = Color(0xFF1E40AF)
+            )
+            if (changes.isEmpty()) {
+                Text(
+                    if (hasRemainingIssues) {
+                        "No unambiguous automatic CLI fixes apply to the remaining issues (manual design or IP/gateway changes needed)."
+                    } else {
+                        "No safe power-on, port, trunk, or routing changes needed."
+                    },
+                    fontSize = 11.5.sp,
+                    color = Color(0xFF334155)
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        changes.forEach { change ->
+                            Text(
+                                text = "• $change",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFFE2E8F0)
+                            )
+                        }
+                    }
+                }
+            }
+            if (pingPair != null && pingResult != null) {
+                val (src, dst) = pingPair
+                val pingOk = pingResult.ok == true
+                val pingSource = when (pingResult.source) {
+                    "APP" -> "APP"
+                    "PKA" -> "PKA"
+                    else -> if (pingOk) "OK" else "APP"
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (pingOk) Color(0xFFDFF5EC) else Color.White,
+                    border = BorderStroke(
+                        1.dp,
+                        if (pingOk) Color(0xFF86EFAC) else Color(0xFFE2E8F0)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pt_diagnose_fixed_ping_result")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SourceBadgePill(
+                                source = pingSource,
+                                text = if (pingOk) "OK" else pingResult.code.ifBlank { "FAIL" }
+                            )
+                            Text(
+                                "Ping rerun: $src > $dst",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (pingOk) Color(0xFF065F46) else Color(0xFF0F172A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            pingResult.what.ifBlank { if (pingOk) "Ping success" else "Ping failed" },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF0F172A)
+                        )
+                        if (pingResult.why.isNotBlank()) {
+                            Text(
+                                pingResult.why,
+                                fontSize = 11.sp,
+                                color = Color(0xFF334155),
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnoseIssueCard(
+    issue: DiagnoseIssue,
+    fileBadgeLabel: String,
+    canInspect: Boolean,
+    onInspect: () -> Unit
+) {
+    val isPka = issue.source == "PKA"
+    val border = if (isPka) Color(0xFFFCA5A5) else Color(0xFFFCD34D)
+    val accent = if (isPka) Color(0xFF991B1B) else Color(0xFF92400E)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, border)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SourceBadgePill(
+                    source = issue.source,
+                    text = if (isPka) fileBadgeLabel else issue.source
+                )
+                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFF1F5F9)) {
+                    Text(
+                        issue.code.ifBlank { "ERROR" },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0F172A),
+                        maxLines = 1
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (canInspect) {
+                    TextButton(
+                        onClick = onInspect,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            "${issue.device} >",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accent,
+                            maxLines = 1
+                        )
+                    }
+                } else if (issue.device.isNotBlank()) {
+                    Text(
+                        issue.device,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent
+                    )
+                }
+            }
+            Text(
+                issue.what.ifBlank { "Issue detected (${issue.code})" },
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF0F172A)
+            )
+            if (issue.line.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xFF0F172A),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        issue.line,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color(0xFFE2E8F0)
+                    )
+                }
+            }
+            if (issue.how.isNotBlank()) {
+                Text(
+                    "How: ${issue.how}",
+                    fontSize = 11.5.sp,
+                    color = Color(0xFF334155),
+                    lineHeight = 16.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SourceBadgePill(source: String, text: String = source) {
+    val (bg, fg) = when (source.uppercase()) {
+        "PKA" -> Color(0xFFFEE2E2) to Color(0xFF991B1B)
+        "APP" -> Color(0xFFFEF3C7) to Color(0xFF92400E)
+        else -> Color(0xFFDFF5EC) to Color(0xFF065F46)
+    }
+    Surface(shape = RoundedCornerShape(6.dp), color = bg) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = fg,
+            maxLines = 1
+        )
+    }
+}

@@ -264,11 +264,13 @@ internal fun FileCard(file: File, name: String, modifier: Modifier) {
     var pad by remember(file) { mutableStateOf<String?>(null) }
     val text = pad
     if (text != null) { TextPad(text, modifier); return }
+    val preview = remember(file) { magicPreview(file) }
     Column(modifier.background(Color.White).padding(24.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
         Alignment.CenterHorizontally) {
         Icon(Icons.Rounded.Description, null, Modifier.size(72.dp), tint = Indigo)
         Text(name, fontSize = 18.sp)
         Text("%.1f KB. No visual preview for this format.".format(file.length() / 1024.0), color = Color.Gray)
+        Text("Header: $preview", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color.Gray)
         AyoButton({
             runCatching {
                 val copy = file.copyTo(File(c.cacheDir, "converted/${name.replace('/', '_')}"), true)
@@ -279,6 +281,7 @@ internal fun FileCard(file: File, name: String, modifier: Modifier) {
             }
         }, Modifier.fillMaxWidth()) { Text("Open in another app") }
         AyoTextButton({ pad = readPad(file) }, Modifier.fillMaxWidth()) { Text("View as text") }
+        AyoTextButton({ pad = extractPrintableStrings(file) }, Modifier.fillMaxWidth()) { Text("Scan readable strings") }
         AyoTextButton({ pad = hex(file) }, Modifier.fillMaxWidth()) { Text("Hex view") }
     }
 }

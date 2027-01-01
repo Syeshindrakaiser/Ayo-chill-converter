@@ -46,7 +46,7 @@ jobs:
               echo "::error::KEYSTORE_BASE64 is set, but STORE_PASSWORD or KEY_PASSWORD secret is missing."
               exit 1
             fi
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks
+            python3 -c 'import base64,os,re,sys; raw=os.environ["KEYSTORE_BASE64"]; c=re.sub(r"[\s\u200b\ufeff]+","",raw); bad=len(re.findall(r"[^A-Za-z0-9+/=_-]",c)); (print("::error::KEYSTORE_BASE64 is empty."),sys.exit(1)) if not c else None; (print(f"::error::KEYSTORE_BASE64 has {bad} non-base64 char(s) (length={len(c)}). Re-export and re-paste without extra text/quotes."),sys.exit(1)) if bad else None; n=c.replace("-","+").replace("_","/"); (print(f"::error::KEYSTORE_BASE64 length {len(n)} is not a multiple of 4 (truncated or missing = padding). Copy the entire string."),sys.exit(1)) if len(n)%4 else None; data=base64.b64decode(n,validate=True); open("my-upload-key.jks","wb").write(data); print(f"Decoded my-upload-key.jks ({len(data)} bytes).")'
             keytool -list -v -keystore my-upload-key.jks -storepass:env STORE_PASSWORD -alias upload | grep -E "Alias name:|SHA256:"
             echo "BUILD_TYPE=release" >> "$GITHUB_ENV"
           else

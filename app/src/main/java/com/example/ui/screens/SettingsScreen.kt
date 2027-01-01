@@ -213,6 +213,7 @@ fun SettingsScreen(
                         )
                         EngineStatusRow("OOXML Engine (DOCX / XLSX)", "Active · Pure Kotlin ZIP/XML", true)
                         EngineStatusRow("CSV / Text Decoder", "Active · UTF-16 / UTF-8 / CP1252", true)
+                        EngineStatusRow("Packet Tracer Viewer (PKA / PKT)", "Active · Offline Twofish-EAX & Topology", true)
                         EngineStatusRow("History Storage", "Active · Local Room SQLite", true)
                     }
                 }

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -82,6 +83,11 @@ private sealed class View_ {
     class Html(val text: String) : View_()
     class Web(val page: File) : View_()
     class Media(val file: File) : View_()
+    class Gguf(val summary: GgufSummary) : View_()
+    class Keystore(val file: File, val header: KeystoreHeader) : View_()
+    class Nomedia(val file: File, val name: String) : View_()
+    class PacketTracer(val doc: com.example.packettracer.PtDocument) : View_()
+    class PacketTracerError(val failure: com.example.packettracer.PacketTracerDecodeResult.Failure) : View_()
 }
 
 private const val MAX = 400_000
@@ -180,18 +186,35 @@ private data class OpenedDoc(
     val view: View_
 )
 
+private fun packetTracerExtFromName(name: String): String? {
+    val lower = name.lowercase().trim()
+    val direct = lower.substringAfterLast('.', "")
+    if (direct == "pka" || direct == "pkt") return direct
+    val hasWrapper = lower.endsWith(".txt") || lower.endsWith(".bin") ||
+        lower.endsWith(".dat") || lower.endsWith(".tmp") || lower.endsWith(".download")
+    if (!hasWrapper) return null
+    val inner = lower.substringBeforeLast('.').substringAfterLast('.', "")
+    return inner.takeIf { it == "pka" || it == "pkt" }
+}
+
 private fun openLocalFile(
     c: Context,
     f: File,
     sourceUri: Uri,
     displayName: String,
     declaredExt: String = "",
-    allowAutoRescue: Boolean = true
+    allowAutoRescue: Boolean = true,
+    forcePacketTracer: Boolean = false
 ): OpenedDoc {
-    val declared = declaredExt.ifBlank {
+    val ptExt = packetTracerExtFromName(displayName)
+    val declared = ptExt ?: declaredExt.ifBlank {
         displayName.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
     }
-    var resolvedExt = declared.ifEmpty { "file" }
+    var resolvedExt = if (forcePacketTracer) {
+        ptExt ?: declared.takeUnless { it.isBlank() || it == "txt" || it == "bin" || it == "dat" } ?: "pka"
+    } else {
+        declared.ifEmpty { "file" }
+    }
     fun broken(reason: String, fallback: (() -> View_)? = null): View_ =
         if (allowAutoRescue) View_.Rescue(f, sourceUri, displayName, reason)
         else fallback?.invoke() ?: View_.Other(f)
@@ -269,15 +292,43 @@ private fun openLocalFile(
         } catch (_: Throwable) {
             broken("Damaged SQLite database")
         }
-        "html", "htm", "svg" -> View_.Html(f.readText())
+        "dbjournal", "dbwal", "wal", "journal" -> View_.Words(parseDbJournalSummary(f))
+        "gguf" -> try {
+            f.inputStream().use { View_.Gguf(parseGgufHeader(it, displayName, f.length())) }
+        } catch (_: Throwable) {
+            broken("Damaged GGUF model header")
+        }
+        "jks", "jceks", "keystore", "bks", "p12", "pfx" -> View_.Keystore(f, inspectKeystoreHeader(f, displayName))
+        "rels" -> View_.Words(parseRelsSummary(readPad(f)))
+        "xml" -> if (com.example.sniff(f) == "pkt") view("pkt") else View_.Words(readPad(f))
+        "nomedia" -> View_.Nomedia(f, displayName)
+        "pka", "pkt" -> {
+            val bytes = f.readBytes()
+            when (val res = com.example.packettracer.PacketTracerCrypto.decodeBytes(bytes, displayName, c.cacheDir)) {
+                is com.example.packettracer.PacketTracerDecodeResult.Success -> {
+                    val parsed = com.example.packettracer.PacketTracerParser.parse(displayName, res)
+                    View_.PacketTracer(parsed.copy(sourcePath = f.absolutePath))
+                }
+                is com.example.packettracer.PacketTracerDecodeResult.Failure -> View_.PacketTracerError(res)
+            }
+        }
+        "dot" -> {
+            val h = head(f, 8)
+            val isOle = h.size >= 4 && h[0] == 0xD0.toByte() && h[1] == 0xCF.toByte() && h[2] == 0x11.toByte() && h[3] == 0xE0.toByte()
+            if (isOle) View_.Other(f) else if (isText(f)) View_.Words(readPad(f)) else View_.Other(f)
+        }
+        "html", "htm", "xhtml", "svg" -> View_.Html(f.readText())
         "mp4", "mkv", "webm", "3gp", "mp3", "wav", "ogg", "m4a", "flac", "aac", "opus", "oga", "mid", "midi", "amr", "mka", "m4v", "mov", "3g2", "mpg", "mpeg", "avi", "flv", "wmv" -> View_.Media(f)
         "csv", "tsv" -> View_.Web(csvPage(c.cacheDir, raw(f), ext))
-        // No extension, or one we don't know (e.g. .temp, .tmp): detect by real file content
+        // No extension, or one we don't know (e.g. .temp, .tmp, .dat, .data, .tnote, .database): detect by real file content
         else -> {
             val detected = com.example.sniff(f)?.takeIf { it != ext }
             if (detected != null) {
                 resolvedExt = detected
                 view(detected)
+            } else if (displayName.equals(".nomedia", ignoreCase = true) || displayName.endsWith(".nomedia", ignoreCase = true)) {
+                resolvedExt = "nomedia"
+                View_.Nomedia(f, displayName)
             } else if (f.length() == 0L) {
                 broken("Empty or broken file")
             } else if (isText(f)) {
@@ -288,24 +339,62 @@ private fun openLocalFile(
         }
     }
     val viewResult = try {
-        view(declared)
+        view(if (forcePacketTracer && declared != "pkt") "pka" else declared)
     } catch (e: Throwable) {
-        broken(e.message ?: "Unreadable file")
+        if (forcePacketTracer) {
+            View_.PacketTracerError(
+                com.example.packettracer.PacketTracerDecodeResult.Failure(
+                    fileName = displayName,
+                    fileSizeBytes = f.length(),
+                    stage = "Viewer Open",
+                    message = e.message ?: "Could not inspect Packet Tracer file.",
+                    technicalDetail = e.stackTraceToString().take(800)
+                )
+            )
+        } else {
+            broken(e.message ?: "Unreadable file")
+        }
     }
     return OpenedDoc(displayName, resolvedExt, f, viewResult)
 }
 
-private fun open(c: Context, uri: Uri, allowAutoRescue: Boolean = true): OpenedDoc {
+private fun querySizeBytes(c: Context, uri: Uri): Long = runCatching {
+    c.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+        if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L
+    } ?: -1L
+}.getOrDefault(-1L)
+
+private fun open(c: Context, uri: Uri, allowAutoRescue: Boolean = true, forcePacketTracer: Boolean = false): OpenedDoc {
     val name = runCatching {
-        c.contentResolver.query(uri, null, null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
+        c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
         }
     }.getOrNull() ?: uri.lastPathSegment ?: "file"
-    val declared = name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+    val declared = packetTracerExtFromName(name)
+        ?: name.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }
+    val sizeBytes = querySizeBytes(c, uri)
+    // Stream GGUF headers directly so multi-GB LLM models open instantly without filling cache.
+    if (!forcePacketTracer) {
+        val peek = runCatching {
+            c.contentResolver.openInputStream(uri)?.use { s ->
+                val b = ByteArray(4)
+                var got = 0
+                while (got < 4) { val n = s.read(b, got, 4 - got); if (n < 0) break; got += n }
+                b.copyOf(got)
+            }
+        }.getOrNull() ?: ByteArray(0)
+        val isGguf = declared == "gguf" || String(peek, Charsets.ISO_8859_1) == "GGUF"
+        if (isGguf) {
+            val summary = c.contentResolver.openInputStream(uri)?.use {
+                parseGgufHeader(it, name, sizeBytes.coerceAtLeast(0L))
+            } ?: error("Could not read GGUF model header.")
+            return OpenedDoc(name, "gguf", File(c.cacheDir, "viewer.gguf"), View_.Gguf(summary))
+        }
+    }
     val f = File(c.cacheDir, if (declared.isNotEmpty()) "viewer.$declared" else "viewer.bin")
     val input = c.contentResolver.openInputStream(uri) ?: error("Could not read this file.")
     input.use { i -> f.outputStream().use { i.copyTo(it) } }
-    return openLocalFile(c, f, uri, name, declared, allowAutoRescue)
+    return openLocalFile(c, f, uri, name, declared, allowAutoRescue, forcePacketTracer)
 }
 
 private fun extractAll(c: Context, a: View_.Archive, done: (Float) -> Unit): String {
@@ -482,6 +571,7 @@ fun ViewerScreen(
     var badge by remember { mutableStateOf("FILE") }
     var shown by remember { mutableStateOf<View_?>(null) }
     var apk by remember { mutableStateOf<ApkInfo?>(null) }
+    var ptError by remember { mutableStateOf<com.example.packettracer.PacketTracerDecodeResult.Failure?>(null) }
 
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(ViewerLibraryFilter.ALL) }
@@ -517,6 +607,9 @@ fun ViewerScreen(
             if (opened.view is View_.Apk) {
                 apk = opened.view.info
                 title = "Viewer"
+            } else if (opened.view is View_.PacketTracerError) {
+                ptError = opened.view.failure
+                title = "Viewer"
             } else {
                 title = opened.name
                 badge = if (opened.view is View_.Rescue) "RESCUE" else opened.resolvedExt.ifBlank { item.extension }
@@ -525,8 +618,8 @@ fun ViewerScreen(
         }
     }
 
-    fun show(uri: Uri, allowAutoRescue: Boolean = true) {
-        if (com.example.playMedia(c, uri, allowAutoRescue = allowAutoRescue)) return
+    fun show(uri: Uri, allowAutoRescue: Boolean = true, forcePacketTracer: Boolean = false) {
+        if (!forcePacketTracer && com.example.playMedia(c, uri, allowAutoRescue = allowAutoRescue)) return
         // An APK floats over the current screen, so a ZIP stays open behind it
         if (uri.path?.endsWith(".apk", true) != true) {
             shown = null
@@ -535,10 +628,20 @@ fun ViewerScreen(
         scope.launch {
             val opened = withContext(Dispatchers.IO) {
                 try {
-                    open(c, uri, allowAutoRescue)
+                    open(c, uri, allowAutoRescue, forcePacketTracer)
                 } catch (e: Throwable) {
                     val fallback = File(c.cacheDir, "viewer.bin")
-                    val view = if (allowAutoRescue) {
+                    val view = if (forcePacketTracer) {
+                        View_.PacketTracerError(
+                            com.example.packettracer.PacketTracerDecodeResult.Failure(
+                                fileName = uri.lastPathSegment ?: "file.pka",
+                                fileSizeBytes = 0L,
+                                stage = "File Read",
+                                message = e.message ?: "Could not read Packet Tracer file.",
+                                technicalDetail = e.stackTraceToString().take(800)
+                            )
+                        )
+                    } else if (allowAutoRescue) {
                         View_.Rescue(fallback, uri, uri.lastPathSegment ?: "Broken file", e.message ?: "Unreadable file")
                     } else {
                         View_.Words("Cannot open: ${e.message}")
@@ -551,9 +654,18 @@ fun ViewerScreen(
                     apk = opened.view.info
                     if (title == "Opening…") title = "Viewer"
                 }
+                is View_.PacketTracerError -> {
+                    ptError = opened.view.failure
+                    title = "Viewer"
+                }
                 is View_.Rescue -> {
                     title = opened.name
                     badge = "RESCUE"
+                    shown = opened.view
+                }
+                is View_.Gguf -> {
+                    title = opened.name
+                    badge = "GGUF"
                     shown = opened.view
                 }
                 else -> {
@@ -585,6 +697,9 @@ fun ViewerScreen(
     }
 
     val picker = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) show(uri) }
+    val pkaPicker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) show(uri, allowAutoRescue = false, forcePacketTracer = true)
+    }
     val request = com.example.viewRequest.value
     LaunchedEffect(request) {
         if (request != null) {
@@ -624,6 +739,19 @@ fun ViewerScreen(
                     .testTag("viewer_open_file_button"),
                 colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
             ) { Text("Open any file") }
+
+            OutlinedButton(
+                onClick = { pkaPicker.launch(arrayOf("*/*")) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("viewer_open_pka_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Rounded.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Packet Tracer Viewer (.pka / .pkt)")
+            }
 
             if (title == "Opening…") LinearProgressIndicator(Modifier.fillMaxWidth())
 
@@ -685,7 +813,24 @@ fun ViewerScreen(
 
     var full by remember { mutableStateOf(false) }
 
-    if (shown != null) Dialog(
+    val activePtView = shown as? View_.PacketTracer
+    if (activePtView != null) {
+        PacketTracerViewerDialog(
+            doc = activePtView.doc,
+            onDismiss = { shown = null },
+            onOpenExportedFile = { uri, _ -> show(uri, allowAutoRescue = false) },
+            onShareExportedFile = { uri, mime, name -> onShareUri(uri, mime, name) }
+        )
+    }
+
+    ptError?.let { failure ->
+        PacketTracerErrorDialog(
+            failure = failure,
+            onDismiss = { ptError = null }
+        )
+    }
+
+    if (shown != null && activePtView == null) Dialog(
         onDismissRequest = { if (full) full = false else shown = null },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -711,7 +856,7 @@ fun ViewerScreen(
                             .clip(RoundedCornerShape(if (full) 0.dp else 14.dp))
                             .background(androidx.compose.ui.graphics.Color.White)
                         when (val v = shown) {
-                            null, is View_.Apk -> Unit
+                            null, is View_.Apk, is View_.PacketTracer, is View_.PacketTracerError -> Unit
                             is View_.Rescue -> AutoRescueView(
                                 uri = v.uri,
                                 fileName = v.displayName,
@@ -749,6 +894,9 @@ fun ViewerScreen(
                                 }, Modifier.fillMaxWidth(), enabled = pass.isNotEmpty()) { Text("Unlock") }
                             }
                             is View_.Words -> TextPad(v.text, box)
+                            is View_.Gguf -> GgufCard(v.summary, box)
+                            is View_.Keystore -> KeystoreCard(v.file, v.header, box)
+                            is View_.Nomedia -> NomediaCard(v.file, v.name, box)
                             is View_.Other -> FileCard(v.file, title, box)
                             is View_.Pdf -> BoxWithConstraints(box.background(androidx.compose.ui.graphics.Color(0xFFE8E8E8))) {
                                 var zoom by remember(v) { mutableStateOf(1f) }

@@ -3,17 +3,26 @@ package com.example.ui.screens
 import android.content.Context
 import android.util.Base64
 import android.webkit.WebView
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.components.AyoButton
+import com.example.ui.components.AyoOutlinedButton
 import java.io.File
 
 /** Builds an offline page that draws the Office file. */
@@ -79,27 +88,92 @@ fun WebBox(modifier: Modifier, script: Boolean, load: WebView.() -> Unit) {
 @Composable
 fun HtmlChoice(html: String, modifier: Modifier) {
     var run by remember(html) { mutableStateOf<Boolean?>(null) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = run == true, onClick = { run = true }, label = { Text("Run code") })
-            FilterChip(selected = run == false, onClick = { run = false }, label = { Text("Inspect") })
-        }
-        val box = Modifier.fillMaxWidth().weight(1f)
-        when (run) {
-            null -> Text("Run code only if you trust this file. Internet stays blocked.")
-            true -> key(html) {
-                WebBox(box, true) {
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+    Column(modifier.background(Color.White)) {
+        if (run == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Code,
+                    contentDescription = null,
+                    tint = Indigo,
+                    modifier = Modifier.size(64.dp)
+                )
+                Text(
+                    text = "HTML file detected",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF1F1F2E)
+                )
+                Text(
+                    text = "Choose how to open this file. Run HTML only if you trust it — internet access stays blocked.",
+                    fontSize = 14.sp,
+                    color = Color(0xFF666677),
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                AyoButton(
+                    onClick = { run = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("html_run_button")
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                    Text("Run HTML")
+                }
+                AyoOutlinedButton(
+                    onClick = { run = false },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("html_view_text_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                    Text("View HTML as text")
                 }
             }
-            false -> SelectionContainer(box) {
-                LazyColumn {
-                    itemsIndexed(html.lines().flatMap { it.chunked(2000).ifEmpty { listOf("") } }) { i, line ->
-                        Text("${i + 1}  $line", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = run == true,
+                    onClick = { run = true },
+                    label = { Text("Run HTML") },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("html_chip_run")
+                )
+                FilterChip(
+                    selected = run == false,
+                    onClick = { run = false },
+                    label = { Text("View HTML as text") },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("html_chip_text")
+                )
+            }
+            val box = Modifier.fillMaxWidth().weight(1f)
+            if (run == true) {
+                key(html) {
+                    WebBox(box, true) {
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                     }
                 }
+            } else {
+                TextPad(html, box)
             }
         }
     }
