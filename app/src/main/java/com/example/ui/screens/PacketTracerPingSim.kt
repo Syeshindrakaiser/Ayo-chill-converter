@@ -113,6 +113,7 @@ fun rememberPingSimulationFrame(
         var last = withFrameNanos { it }
         while (tick < totalDur) {
             val now = withFrameNanos { it }
+            if (now - last < 33_000_000L) continue
             val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.08f)
             last = now
             tick = (tick + dt * speedMultiplier).coerceAtMost(totalDur)

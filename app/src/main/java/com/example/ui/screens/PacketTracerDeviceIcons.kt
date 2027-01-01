@@ -972,7 +972,9 @@ internal fun DrawScope.drawPduEnvelope(
     fillColor: Color,
     isReply: Boolean,
     scale: Float,
-    textMeasurer: TextMeasurer
+    textMeasurer: TextMeasurer,
+    textCache: TopologyTextCache? = null,
+    scratchPath: Path? = null
 ) {
     val w = 32f * scale.coerceIn(0.85f, 1.7f)
     val h = 21f * scale.coerceIn(0.85f, 1.7f)
@@ -989,23 +991,23 @@ internal fun DrawScope.drawPduEnvelope(
     // Envelope body
     drawRoundRect(fillColor, tl, Size(w, h), CornerRadius(3.5f, 3.5f))
     drawRoundRect(Color.White, tl, Size(w, h), CornerRadius(3.5f, 3.5f), style = Stroke(width = 1.6f))
-    // Flap V-line
-    val flap = Path().apply {
+    // Flap V-line (reuses scratchPath when provided to avoid GC churn)
+    val flap = (scratchPath ?: Path()).apply {
+        rewind()
         moveTo(tl.x + 1.5f, tl.y + 2f)
         lineTo(center.x, center.y + 1.5f)
         lineTo(tl.x + w - 1.5f, tl.y + 2f)
     }
     drawPath(flap, Color.White, style = Stroke(width = 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-    // Tiny micro label above envelope
+    // Tiny micro label above envelope (cached across frames)
     val label = if (isReply) "REPLY" else "ICMP"
-    val style = TextStyle(
-        fontSize = 8.5.sp,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Bold,
-        color = Color.White
+    val measured = textCache?.measure(textMeasurer, label, 8.5f, 30, Color.White) { qSp, col ->
+        TextStyle(fontSize = qSp.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = col)
+    } ?: textMeasurer.measure(
+        label,
+        TextStyle(fontSize = 8.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Color.White)
     )
-    val measured = textMeasurer.measure(label, style)
     val badgeTL = Offset(center.x - measured.size.width / 2f - 4f, tl.y - measured.size.height - 5f)
     drawRoundRect(fillColor, badgeTL, Size(measured.size.width + 8f, measured.size.height + 2f), CornerRadius(4f, 4f))
     drawText(measured, topLeft = badgeTL + Offset(4f, 1f))
@@ -1018,7 +1020,9 @@ internal fun DrawScope.drawPacketOutcomeBurst(
     kind: PingOutcomeKind,
     label: String?,
     scale: Float,
-    textMeasurer: TextMeasurer
+    textMeasurer: TextMeasurer,
+    textCache: TopologyTextCache? = null,
+    scratchPath: Path? = null
 ) {
     val p = progress.coerceIn(0f, 1f)
     val color = when (kind) {
@@ -1043,7 +1047,8 @@ internal fun DrawScope.drawPacketOutcomeBurst(
     val stroke = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     when (kind) {
         PingOutcomeKind.RECEIVED -> {
-            val check = Path().apply {
+            val check = (scratchPath ?: Path()).apply {
+                rewind()
                 moveTo(badgeCenter.x - badgeR * 0.45f, badgeCenter.y + badgeR * 0.02f)
                 lineTo(badgeCenter.x - badgeR * 0.1f, badgeCenter.y + badgeR * 0.36f)
                 lineTo(badgeCenter.x + badgeR * 0.48f, badgeCenter.y - badgeR * 0.34f)
@@ -1056,7 +1061,9 @@ internal fun DrawScope.drawPacketOutcomeBurst(
             drawLine(Color.White, badgeCenter + Offset(d, -d), badgeCenter + Offset(-d, d), strokeWidth = 2.4f, cap = StrokeCap.Round)
         }
         PingOutcomeKind.UNKNOWN -> {
-            val q = textMeasurer.measure(
+            val q = textCache?.measure(textMeasurer, "?", 12f, 31, Color.White) { qSp, col ->
+                TextStyle(color = col, fontWeight = FontWeight.ExtraBold, fontSize = qSp.sp)
+            } ?: textMeasurer.measure(
                 "?",
                 TextStyle(color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
             )
@@ -1065,8 +1072,10 @@ internal fun DrawScope.drawPacketOutcomeBurst(
     }
 
     if (!label.isNullOrBlank()) {
-        val style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        val layout = textMeasurer.measure(label.take(28), style)
+        val clipped = label.take(28)
+        val layout = textCache?.measure(textMeasurer, clipped, 10f, 32, Color.White) { qSp, col ->
+            TextStyle(fontSize = qSp.sp, fontWeight = FontWeight.Bold, color = col)
+        } ?: textMeasurer.measure(clipped, TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White))
         val topClearance = maxOf(baseR * 1.15f + 22f, 48f)
         val pillTL = Offset(center.x - layout.size.width / 2f - 7f, center.y - topClearance - layout.size.height)
         drawRoundRect(color, pillTL, Size(layout.size.width + 14f, layout.size.height + 6f), CornerRadius(8f, 8f))

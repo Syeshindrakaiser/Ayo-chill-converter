@@ -963,6 +963,21 @@ object PingEngine {
         val dev: Map<String, ParsedDev> = net.devices.associate { it.name to parse(it, bestEffort) }
         val allLinks: List<PtNetLink> = net.links
         val routers: List<ParsedDev> = dev.values.filter { it.type == "Router" }
+        private val linksByDevice: Map<String, List<Triple<String, String, String>>> = buildMap {
+            val tmp = HashMap<String, MutableList<Triple<String, String, String>>>(net.devices.size * 2)
+            for (k in allLinks) {
+                tmp.getOrPut(k.a) { mutableListOf() }.add(Triple(k.aPort, k.b, k.bPort))
+                tmp.getOrPut(k.b) { mutableListOf() }.add(Triple(k.bPort, k.a, k.aPort))
+            }
+            for ((name, list) in tmp) put(name, list)
+        }
+        private val cacheLock = Any()
+        private val normCache = HashMap<String, String>(64)
+        private val upCache = HashMap<String, List<ParsedIf>>()
+        private val segmentCache = HashMap<Triple<String, String?, Int?>, List<SegHit>>()
+        private val bestPathCache = HashMap<Pair<String, String>, Map<String, BestPath>>()
+        private val ribCache = HashMap<Triple<String, Int, Boolean>, List<RouteEntry>>()
+        private val lookupCache = HashMap<Pair<String, String>, RouteEntry?>()
         val adj: Map<String, MutableMap<String, MutableList<AdjEntry>>> = mapOf(
             "eigrp" to mutableMapOf(),
             "ospf" to mutableMapOf(),
@@ -970,24 +985,24 @@ object PingEngine {
         )
         private val bgpTables: Map<String, Map<Pair<String, String>, BgpRoute>> by lazy { buildBgpTables() }
 
+        private fun norm(raw: String): String {
+            synchronized(cacheLock) { normCache[raw]?.let { return it } }
+            val computed = normIfName(raw)
+            synchronized(cacheLock) { normCache[raw] = computed }
+            return computed
+        }
+
         fun iface(d: ParsedDev?, n: String): ParsedIf? {
             if (d == null) return null
-            val norm = normIfName(n)
-            return d.ifs.firstOrNull { it.name == n } ?: d.ifs.firstOrNull { normIfName(it.name) == norm }
+            val normN = norm(n)
+            return d.ifs.firstOrNull { it.name == n } ?: d.ifs.firstOrNull { norm(it.name) == normN }
         }
         fun on(d: ParsedDev?): Boolean = d != null && d.power
         fun phys(n: String): String = n.substringBefore('.')
         fun allows(p: ParsedIf, v: Int): Boolean =
             p.allowed == null || p.allowed!!.any { (a, b) -> v in a..b }
 
-        fun links(name: String): List<Triple<String, String, String>> {
-            val out = mutableListOf<Triple<String, String, String>>()
-            for (k in allLinks) {
-                if (k.a == name) out.add(Triple(k.aPort, k.b, k.bPort))
-                else if (k.b == name) out.add(Triple(k.bPort, k.a, k.aPort))
-            }
-            return out
-        }
+        fun links(name: String): List<Triple<String, String, String>> = linksByDevice[name].orEmpty()
 
         fun isSvi(n: String): Boolean = n.startsWith("Vlan", ignoreCase = true)
         fun isLoopback(n: String): Boolean = n.startsWith("Loopback", ignoreCase = true)
@@ -997,9 +1012,10 @@ object PingEngine {
 
         fun up(d: ParsedDev): List<ParsedIf> {
             if (!on(d)) return emptyList()
+            synchronized(cacheLock) { upCache[d.name]?.let { return it } }
             val myLinks = links(d.name)
             val hasAnyLiveLink = myLinks.any { (_, peerName, _) -> on(dev[peerName]) }
-            return d.ifs.filter { i ->
+            val result = d.ifs.filter { i ->
                 if (i.ip.isNullOrBlank() || i.down) return@filter false
                 when {
                     isLoopback(i.name) || isTunnel(i.name) -> true
@@ -1007,10 +1023,12 @@ object PingEngine {
                     else -> {
                         val base = phys(i.name)
                         iface(d, base)?.down != true &&
-                            myLinks.any { (myPort, peerName, _) -> normIfName(myPort) == normIfName(base) && on(dev[peerName]) }
+                            myLinks.any { (myPort, peerName, _) -> norm(myPort) == norm(base) && on(dev[peerName]) }
                     }
                 }
             }
+            synchronized(cacheLock) { upCache[d.name] = result }
+            return result
         }
 
         fun isWrWanPort(portName: String, d: ParsedDev): Boolean {
@@ -1070,15 +1088,23 @@ object PingEngine {
         }
 
         fun segment(name: String, port: String?, tag: Int?): List<SegHit> {
+            val cacheKey = Triple(name, port?.let { norm(it) }, tag)
+            synchronized(cacheLock) { segmentCache[cacheKey]?.let { return it } }
             val out = mutableListOf<SegHit>()
             val seen = mutableSetOf<String>()
+            val queued = mutableSetOf(cacheKey)
             val q = ArrayDeque<Triple<String, String?, Int?>>()
             q.add(Triple(name, port, tag))
+            fun enqueue(dName: String, pName: String?, vTag: Int?) {
+                val k = Triple(dName, pName?.let { norm(it) }, vTag)
+                if (queued.add(k)) q.add(Triple(dName, pName, vTag))
+            }
             var guard = 0
             while (q.isNotEmpty() && guard++ < 4000) {
                 val (n, p, t) = q.removeFirst()
+                val pNorm = p?.let { norm(it) }
                 for ((mine, other, theirs) in links(n)) {
-                    if (p != null && normIfName(mine) != normIfName(p)) continue
+                    if (pNorm != null && norm(mine) != pNorm) continue
                     val d = dev[other]
                     if (!on(d) || d == null) continue
                     val inP = iface(d, theirs) ?: ParsedIf(name = theirs)
@@ -1130,7 +1156,7 @@ object PingEngine {
                                 if (normIfName(sp) == normIfName(theirs)) continue
                                 val o = iface(d, sp)
                                 if (o?.down == true) continue
-                                q.add(Triple(other, sp, t))
+                                enqueue(other, sp, t)
                             }
                         }
                         continue
@@ -1144,12 +1170,12 @@ object PingEngine {
                             wrLanIfc(d)?.let { out.add(SegHit(d, it)) }
                         }
                         for ((sp, nb, nbPort) in links(other)) {
-                            if (nb == n && normIfName(nbPort) == normIfName(mine)) continue
-                            if (normIfName(sp) == normIfName(theirs) && !isWirelessPortName(sp)) continue
+                            if (nb == n && norm(nbPort) == norm(mine)) continue
+                            if (norm(sp) == norm(theirs) && !isWirelessPortName(sp)) continue
                             if (isWrWanPort(sp, d)) continue
                             val o = iface(d, sp)
                             if (o?.down == true) continue
-                            q.add(Triple(other, sp, null))
+                            enqueue(other, sp, null)
                         }
                         continue
                     }
@@ -1196,9 +1222,9 @@ object PingEngine {
                         }
                     }
                     for ((sp, nb, nbPort) in links(other)) {
-                        if (nb == n && normIfName(nbPort) == normIfName(mine)) continue
-                        val sharedWirelessPort = normIfName(sp) == normIfName(theirs) && (d.isAccessPoint || isWirelessPortName(sp))
-                        if (normIfName(sp) == normIfName(theirs) && !sharedWirelessPort) continue
+                        if (nb == n && norm(nbPort) == norm(mine)) continue
+                        val sharedWirelessPort = norm(sp) == norm(theirs) && (d.isAccessPoint || isWirelessPortName(sp))
+                        if (norm(sp) == norm(theirs) && !sharedWirelessPort) continue
                         val o = iface(d, sp) ?: ParsedIf(name = sp)
                         if (o.down) continue
                         val farDev = dev[nb]
@@ -1206,16 +1232,17 @@ object PingEngine {
                         val oTrunk = o.mode == "trunk" ||
                             (o.mode == null && farDev != null && (farDev.type == "Switch" || farDev.ifs.any { isSvi(it.name) }) && far?.mode == "trunk")
                         if (oTrunk) {
-                            if (allows(o, v)) q.add(Triple(other, sp, if (v == o.native) null else v))
+                            if (allows(o, v)) enqueue(other, sp, if (v == o.native) null else v)
                         } else {
-                            if (o.access == v) q.add(Triple(other, sp, null))
+                            if (o.access == v) enqueue(other, sp, null)
                             if (farDev?.isIpPhone == true && o.voice != 1 && o.voice == v) {
-                                q.add(Triple(other, sp, v))
+                                enqueue(other, sp, v)
                             }
                         }
                     }
                 }
             }
+            synchronized(cacheLock) { segmentCache[cacheKey] = out }
             return out
         }
 
@@ -1407,6 +1434,8 @@ object PingEngine {
         private data class BestPath(val m: Long, val via: String?, val out: ParsedIf?)
 
         private fun protoBestPaths(r: ParsedDev, p: String): Map<String, BestPath> {
+            val cacheKey = r.name to p
+            synchronized(cacheLock) { bestPathCache[cacheKey]?.let { return it } }
             val best = mutableMapOf(r.name to BestPath(0L, null, null))
             val q = ArrayDeque<String>()
             q.add(r.name)
@@ -1434,10 +1463,19 @@ object PingEngine {
                     }
                 }
             }
+            synchronized(cacheLock) { bestPathCache[cacheKey] = best }
             return best
         }
 
         fun rib(r: ParsedDev, depth: Int = 0, withBgp: Boolean = true): List<RouteEntry> {
+            val cacheKey = Triple(r.name, depth, withBgp)
+            synchronized(cacheLock) { ribCache[cacheKey]?.let { return it } }
+            val computed = computeRib(r, depth, withBgp)
+            synchronized(cacheLock) { ribCache[cacheKey] = computed }
+            return computed
+        }
+
+        private fun computeRib(r: ParsedDev, depth: Int, withBgp: Boolean): List<RouteEntry> {
             val table = mutableListOf<RouteEntry>()
             for (i in up(r)) {
                 val ip = i.ip ?: continue
@@ -1578,8 +1616,12 @@ object PingEngine {
             return table
         }
 
-        fun lookup(r: ParsedDev, ip: String): RouteEntry? =
-            rib(r)
+        fun lookup(r: ParsedDev, ip: String): RouteEntry? {
+            val cacheKey = r.name to ip
+            synchronized(cacheLock) {
+                if (lookupCache.containsKey(cacheKey)) return lookupCache[cacheKey]
+            }
+            val found = rib(r)
                 .filter { same(it.net, ip, it.mask) }
                 .minWithOrNull(
                     compareByDescending<RouteEntry> { num(it.mask) }
@@ -1588,6 +1630,9 @@ object PingEngine {
                         // Equal routes: a next-hop address beats a bare exit interface
                         .thenBy { if (it.via == null && it.src != "connected") 1 else 0 }
                 )
+            synchronized(cacheLock) { lookupCache[cacheKey] = found }
+            return found
+        }
     }
 
     private fun filterAcl(r: ParsedDev, id: String, pkt: Pkt): String? {
@@ -2129,6 +2174,13 @@ object PingEngine {
     }
 
     private fun allocateBestEffortDhcp(net: PtNet, requireSource: Boolean = false): Pair<PtNet, Map<String, String>> {
+        val needsLease = net.devices.any { dev ->
+            val canLease = dev.dhcp && (
+                dev.type == "Pc" || dev.type == "Server" || dev.isIpPhone || dev.isAccessPoint
+            )
+            canLease && !(isIP(dev.ip) && isIP(dev.mask))
+        }
+        if (!needsLease) return net to emptyMap()
         val base = BuiltNet(net, bestEffort = true)
         val usedIps = mutableSetOf<String>()
         for (d in base.dev.values) {
@@ -2230,11 +2282,53 @@ object PingEngine {
         return if (assigned.isEmpty()) net to emptyMap() else net.copy(devices = updatedDevices) to assigned
     }
 
+    /** Reusable pre-built network graph so Multi Ping runs N pairs on a single BuiltNet. */
+    interface PingSession {
+        fun ping(fromName: String, to: String): PingEngineResult
+    }
+
+    /** Builds or returns a cached [PingSession] (DHCP allocation + BuiltNet graph) for batch pings. */
+    fun prepareSession(net: PtNet, bestEffort: Boolean = false): PingSession {
+        val key = DiagKey(net, bestEffort)
+        synchronized(sessionCache) { sessionCache[key]?.let { return it } }
+        val (effectiveNet, dhcpLeases) = allocateBestEffortDhcp(net, requireSource = !bestEffort)
+        val built = BuiltNet(effectiveNet, bestEffort)
+        val session = object : PingSession {
+            override fun ping(fromName: String, to: String): PingEngineResult =
+                pingOnBuilt(effectiveNet, dhcpLeases, built, fromName, to, bestEffort)
+        }
+        synchronized(sessionCache) { sessionCache[key] = session }
+        return session
+    }
+
     /** Executes pingEngine v2 ping(net, fromName, toNameOrIp). Never throws or returns blank text. */
     fun ping(net: PtNet, fromName: String, to: String, bestEffort: Boolean = false): PingEngineResult {
         return try {
             val (effectiveNet, dhcpLeases) = allocateBestEffortDhcp(net, requireSource = !bestEffort)
             val n = BuiltNet(effectiveNet, bestEffort)
+            pingOnBuilt(effectiveNet, dhcpLeases, n, fromName, to, bestEffort)
+        } catch (e: Throwable) {
+            res(
+                ok = null,
+                source = "APP",
+                code = "APP_CRASH",
+                device = "",
+                what = "App error, the activity was not judged",
+                why = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName,
+                how = "Report this text with the .pka file."
+            )
+        }
+    }
+
+    private fun pingOnBuilt(
+        effectiveNet: PtNet,
+        dhcpLeases: Map<String, String>,
+        n: BuiltNet,
+        fromName: String,
+        to: String,
+        bestEffort: Boolean
+    ): PingEngineResult {
+        return try {
             val from = n.dev[fromName]
                 ?: return res(false, "APP", "BAD_DEVICE", fromName, "Unknown source", "No device has that name.", "Pick a device from the list.")
             val target = n.dev[to]
@@ -2449,9 +2543,27 @@ object PingEngine {
     }
 
     /** Executes pingEngine v2 diagnose(net). Never throws or returns blank text. */
-    fun diagnose(net: PtNet, bestEffort: Boolean = false): List<DiagnoseIssue> {
+    fun diagnose(net: PtNet, bestEffort: Boolean = false): List<DiagnoseIssue> =
+        diagnoseWithCount(net, bestEffort = bestEffort).first
+
+    /** Returns a cached diagnose result for this exact [PtNet] instance if already computed. */
+    fun getCachedDiagnose(net: PtNet, bestEffort: Boolean): Pair<List<DiagnoseIssue>, Int>? =
+        synchronized(diagnoseCache) { diagnoseCache[DiagKey(net, bestEffort)] }
+
+    /**
+     * Single-pass diagnose returning `(issues, unsupportedLineCount)` using one [BuiltNet].
+     * Checks [shouldCancel] periodically so toggling Best-Effort or closing Diagnose aborts stale work.
+     */
+    fun diagnoseWithCount(
+        net: PtNet,
+        bestEffort: Boolean = false,
+        shouldCancel: () -> Boolean = { false }
+    ): Pair<List<DiagnoseIssue>, Int> {
+        synchronized(diagnoseCache) { diagnoseCache[DiagKey(net, bestEffort)]?.let { return it } }
         return try {
             val n = BuiltNet(net, bestEffort = bestEffort)
+            val unsupportedCount = n.dev.values.sumOf { it.odd.size }
+            if (shouldCancel()) return emptyList<DiagnoseIssue>() to unsupportedCount
             val l3Devices = n.dev.values.filter { it.type == "Router" || (it.type == "Switch" && it.hasIpRouting) }
             val out = mutableListOf<DiagnoseIssue>()
             val ips = mutableMapOf<String, Pair<String, String>>()
@@ -2509,6 +2621,7 @@ object PingEngine {
             }
 
             for (r in n.routers) {
+                if (shouldCancel()) return emptyList<DiagnoseIssue>() to unsupportedCount
                 for (i in n.up(r)) {
                     for ((d, ifc) in n.seg(r, i)) {
                         if (d.type != "Router" || r.name > d.name) continue
@@ -2680,7 +2793,9 @@ object PingEngine {
                     }
                 }
             }
-            out
+            val result = out to unsupportedCount
+            synchronized(diagnoseCache) { diagnoseCache[DiagKey(net, bestEffort)] = result }
+            result
         } catch (e: Throwable) {
             listOf(
                 DiagnoseIssue(
@@ -2690,8 +2805,28 @@ object PingEngine {
                     what = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName,
                     how = "Report this with the .pka file."
                 )
-            )
+            ) to 0
         }
+    }
+
+    private class DiagKey(val net: PtNet, val bestEffort: Boolean) {
+        override fun equals(other: Any?): Boolean =
+            other is DiagKey && other.bestEffort == bestEffort && other.net === net
+        override fun hashCode(): Int = System.identityHashCode(net) * 31 + bestEffort.hashCode()
+    }
+
+    private val sessionCache = object : LinkedHashMap<DiagKey, PingSession>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DiagKey, PingSession>?): Boolean = size > 2
+    }
+
+    private val diagnoseCache = object : LinkedHashMap<DiagKey, Pair<List<DiagnoseIssue>, Int>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DiagKey, Pair<List<DiagnoseIssue>, Int>>?): Boolean = size > 4
+    }
+
+    /** Clears cached PingSessions / diagnose results (called automatically on eviction or new edits). */
+    fun clearCaches() {
+        synchronized(sessionCache) { sessionCache.clear() }
+        synchronized(diagnoseCache) { diagnoseCache.clear() }
     }
 
     /** Ready-to-paste Cisco Packet Tracer CLI commands to verify or overcome limits directly. */

@@ -82,13 +82,105 @@ data class ConnectivityResult(
  */
 object ConnectivityEstimator {
 
+    private class DocKey(val doc: PtDocument) {
+        override fun equals(other: Any?): Boolean = other is DocKey && other.doc === doc
+        override fun hashCode(): Int = System.identityHashCode(doc)
+    }
+
+    private val L2_BRIDGE_CATEGORIES = setOf(
+        PtDeviceCategory.SWITCH,
+        PtDeviceCategory.MULTILAYER_SWITCH,
+        PtDeviceCategory.HUB,
+        PtDeviceCategory.ACCESS_POINT,
+        PtDeviceCategory.IP_PHONE
+    )
+
+    private class DocContext(
+        val net: PtNet,
+        val baseLinkStatuses: Map<Int, LinkCheckStatus>,
+        val devicesByName: Map<String, PtDevice>,
+        val directLinkMap: Map<Long, PtLink>,
+        val nonConsoleAdj: Map<Int, List<Int>>
+    )
+
+    private fun pairKey(a: Int, b: Int): Long {
+        val lo = minOf(a, b).toLong()
+        val hi = maxOf(a, b).toLong()
+        return (lo shl 32) or (hi and 0xFFFFFFFFL)
+    }
+
+    private val docCache = object : LinkedHashMap<DocKey, DocContext>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DocKey, DocContext>?): Boolean = size > 2
+    }
+
+    private fun contextFor(doc: PtDocument): DocContext {
+        val key = DocKey(doc)
+        synchronized(docCache) { docCache[key]?.let { return it } }
+        val byName = HashMap<String, PtDevice>(doc.devices.size * 2)
+        for (d in doc.devices) byName[d.name] = d
+        val direct = HashMap<Long, PtLink>(doc.links.size * 2)
+        val adjMut = HashMap<Int, MutableList<Int>>(doc.devices.size * 2)
+        for (l in doc.links) {
+            if (l.cableType == PtCableType.CONSOLE) continue
+            val k = pairKey(l.fromDeviceIndex, l.toDeviceIndex)
+            if (k !in direct) direct[k] = l
+            adjMut.getOrPut(l.fromDeviceIndex) { ArrayList(4) }.add(l.toDeviceIndex)
+            adjMut.getOrPut(l.toDeviceIndex) { ArrayList(4) }.add(l.fromDeviceIndex)
+        }
+        val ctx = DocContext(
+            net = PingEngine.toNet(doc),
+            baseLinkStatuses = computeBaseLinkStatuses(doc),
+            devicesByName = byName,
+            directLinkMap = direct,
+            nonConsoleAdj = adjMut
+        )
+        synchronized(docCache) { docCache[key] = ctx }
+        return ctx
+    }
+
+    fun clearCache() {
+        synchronized(docCache) { docCache.clear() }
+    }
+
+    /** Estimates multiple (srcIdx, dstIdx) pairs sharing ONE PtNet, prebuilt graph lookups, and ONE PingSession. */
+    fun estimateBatch(
+        doc: PtDocument,
+        pairs: List<Pair<Int, Int>>,
+        bestEffort: Boolean = false,
+        shouldCancel: () -> Boolean = { false }
+    ): List<ConnectivityResult> {
+        if (pairs.isEmpty()) return emptyList()
+        val ctx = contextFor(doc)
+        val session = PingEngine.prepareSession(ctx.net, bestEffort = bestEffort)
+        val out = ArrayList<ConnectivityResult>(pairs.size)
+        for ((sIdx, dIdx) in pairs) {
+            if (shouldCancel()) break
+            out.add(estimateWithContext(doc, sIdx, dIdx, ctx, session, bestEffort, includeFullLinkStatuses = false))
+        }
+        return out
+    }
+
     fun estimate(
         doc: PtDocument,
         sourceIndex: Int,
         destIndex: Int,
         bestEffort: Boolean = false
     ): ConnectivityResult {
-        val baseLinkStatuses = computeBaseLinkStatuses(doc)
+        val ctx = contextFor(doc)
+        val session = PingEngine.prepareSession(ctx.net, bestEffort = bestEffort)
+        return estimateWithContext(doc, sourceIndex, destIndex, ctx, session, bestEffort, includeFullLinkStatuses = true)
+    }
+
+    private fun estimateWithContext(
+        doc: PtDocument,
+        sourceIndex: Int,
+        destIndex: Int,
+        ctx: DocContext,
+        session: PingEngine.PingSession,
+        bestEffort: Boolean,
+        includeFullLinkStatuses: Boolean
+    ): ConnectivityResult {
+        val baseLinkStatuses = if (includeFullLinkStatuses) ctx.baseLinkStatuses else emptyMap()
         return try {
             val source = doc.devices.getOrNull(sourceIndex)
             val dest = doc.devices.getOrNull(destIndex)
@@ -149,11 +241,10 @@ object ConnectivityEstimator {
                 )
             }
 
-            val net = PingEngine.toNet(doc)
-            val engineRes = PingEngine.ping(net, source.name, dest.name, bestEffort = bestEffort)
+            val engineRes = session.ping(source.name, dest.name)
 
-            val pathDeviceIndices = mapPathDevices(doc, engineRes.path, sourceIndex, destIndex)
-            val pathLinkIndices = mapPathLinks(doc, pathDeviceIndices)
+            val pathDeviceIndices = mapPathDevices(doc, ctx, engineRes.path, sourceIndex, destIndex)
+            val pathLinkIndices = mapPathLinks(ctx, pathDeviceIndices)
 
             val verdict = when (engineRes.ok) {
                 true -> ConnectivityVerdict.LIKELY_REACHABLE
@@ -171,7 +262,11 @@ object ConnectivityEstimator {
                 ConnectivityVerdict.LIKELY_UNREACHABLE -> LinkCheckStatus.PATH_FAIL
                 ConnectivityVerdict.CANNOT_DETERMINE -> LinkCheckStatus.PATH_UNCERTAIN
             }
-            val coloredLinks = colorPath(baseLinkStatuses, pathLinkIndices, linkStatus)
+            val coloredLinks = if (includeFullLinkStatuses) {
+                colorPath(baseLinkStatuses, pathLinkIndices, linkStatus)
+            } else {
+                emptyMap()
+            }
 
             val hops = buildList {
                 pathDeviceIndices.forEachIndexed { i, devIdx ->
@@ -297,36 +392,33 @@ object ConnectivityEstimator {
 
     private fun mapPathDevices(
         doc: PtDocument,
+        ctx: DocContext,
         pathNames: List<String>,
         sourceIndex: Int,
         destIndex: Int
     ): List<Int> {
         if (pathNames.isEmpty()) return listOf(sourceIndex)
-        val byName = doc.devices.associateBy { it.name }
-        val result = mutableListOf<Int>()
+        val byName = ctx.devicesByName
+        val result = ArrayList<Int>(pathNames.size)
         for (name in pathNames) {
-            val d = byName[name]
-            if (d != null) {
-                result.add(d.index)
-            }
+            byName[name]?.let { result.add(it.index) }
         }
         if (result.isEmpty()) {
             result.add(sourceIndex)
             if (destIndex != sourceIndex) result.add(destIndex)
         }
-        // Expand direct router-to-router / host-to-router hops through intermediate L2 switches
-        // so the animated envelope visually travels along actual cables instead of cutting across empty space.
         if (result.size < 2) return result
-        val expanded = mutableListOf(result.first())
+        val expanded = ArrayList<Int>(result.size + 4)
+        expanded.add(result.first())
         for (i in 0 until result.size - 1) {
             val a = result[i]
             val b = result[i + 1]
-            if (findDirectLink(doc, a, b) != null) {
+            if (ctx.directLinkMap.containsKey(pairKey(a, b))) {
                 expanded.add(b)
             } else {
-                val bridge = findShortestSwitchPath(doc, a, b)
+                val bridge = findShortestSwitchPath(doc, ctx, a, b)
                 if (bridge != null && bridge.size >= 2) {
-                    expanded.addAll(bridge.drop(1))
+                    for (j in 1 until bridge.size) expanded.add(bridge[j])
                 } else {
                     expanded.add(b)
                 }
@@ -335,22 +427,11 @@ object ConnectivityEstimator {
         return expanded
     }
 
-    private fun findDirectLink(doc: PtDocument, a: Int, b: Int): PtLink? =
-        doc.links.firstOrNull {
-            it.cableType != PtCableType.CONSOLE &&
-                ((it.fromDeviceIndex == a && it.toDeviceIndex == b) ||
-                    (it.fromDeviceIndex == b && it.toDeviceIndex == a))
-        }
-
-    private fun findShortestSwitchPath(doc: PtDocument, start: Int, goal: Int): List<Int>? {
-        val adj = mutableMapOf<Int, MutableList<Int>>()
-        for (l in doc.links) {
-            if (l.cableType == PtCableType.CONSOLE) continue
-            adj.getOrPut(l.fromDeviceIndex) { mutableListOf() }.add(l.toDeviceIndex)
-            adj.getOrPut(l.toDeviceIndex) { mutableListOf() }.add(l.fromDeviceIndex)
-        }
+    private fun findShortestSwitchPath(doc: PtDocument, ctx: DocContext, start: Int, goal: Int): List<Int>? {
+        val adj = ctx.nonConsoleAdj
         val queue = ArrayDeque<List<Int>>()
-        val visited = mutableSetOf(start)
+        val visited = HashSet<Int>(32)
+        visited.add(start)
         queue.add(listOf(start))
         while (queue.isNotEmpty()) {
             val p = queue.removeFirst()
@@ -360,13 +441,7 @@ object ConnectivityEstimator {
             for (next in adj[cur].orEmpty()) {
                 if (!visited.add(next)) continue
                 val d = doc.devices.getOrNull(next) ?: continue
-                val isL2 = d.category in setOf(
-                    PtDeviceCategory.SWITCH,
-                    PtDeviceCategory.MULTILAYER_SWITCH,
-                    PtDeviceCategory.HUB,
-                    PtDeviceCategory.ACCESS_POINT,
-                    PtDeviceCategory.IP_PHONE
-                ) || PingEngine.isPassiveWiring(d)
+                val isL2 = d.category in L2_BRIDGE_CATEGORIES || PingEngine.isPassiveWiring(d)
                 if (next == goal || isL2) {
                     queue.add(p + next)
                 }
@@ -375,12 +450,10 @@ object ConnectivityEstimator {
         return null
     }
 
-    private fun mapPathLinks(doc: PtDocument, pathDevices: List<Int>): List<Int> {
-        val links = mutableListOf<Int>()
+    private fun mapPathLinks(ctx: DocContext, pathDevices: List<Int>): List<Int> {
+        val links = ArrayList<Int>((pathDevices.size - 1).coerceAtLeast(0))
         for (i in 0 until pathDevices.size - 1) {
-            val a = pathDevices[i]
-            val b = pathDevices[i + 1]
-            findDirectLink(doc, a, b)?.let { links.add(it.index) }
+            ctx.directLinkMap[pairKey(pathDevices[i], pathDevices[i + 1])]?.let { links.add(it.index) }
         }
         return links
     }

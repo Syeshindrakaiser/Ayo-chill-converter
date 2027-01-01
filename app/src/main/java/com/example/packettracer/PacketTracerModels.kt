@@ -169,6 +169,7 @@ data class PtDocument(
     val isActivity: Boolean,
     val sanitizedXml: String,
     val sanitizedXmlTotalChars: Int = sanitizedXml.length,
+    val sanitizedXmlFilePath: String? = null,
     val pipelineUsed: String,
     val rawByteCount: Int,
     val rawXmlCharCount: Int,

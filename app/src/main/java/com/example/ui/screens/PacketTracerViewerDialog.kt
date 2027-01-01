@@ -4,11 +4,13 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SaveAs
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,7 +42,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.converter.OutputFileRef
 import com.example.packettracer.*
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -105,16 +111,48 @@ fun PacketTracerViewerDialog(
     var saveNotice by remember(doc) { mutableStateOf<String?>(null) }
     var saveBusy by remember(doc) { mutableStateOf(false) }
 
-    val diagnoseIssueCount by produceState(initialValue = 0, liveDoc, bestEffort) {
-        value = withContext(Dispatchers.Default) {
-            try {
-                PingEngine.diagnose(PingEngine.toNet(liveDoc), bestEffort = bestEffort).size
-            } catch (_: Throwable) {
-                1
+    val activeNet = remember(cli, cliRev) { cli.net }
+    val diagnoseIssueCount by produceState(
+        initialValue = PingEngine.getCachedDiagnose(activeNet, bestEffort)?.first?.size ?: 0,
+        activeNet,
+        bestEffort
+    ) {
+        PingEngine.getCachedDiagnose(activeNet, bestEffort)?.let { cached ->
+            value = cached.first.size
+            return@produceState
+        }
+        val cancelled = AtomicBoolean(false)
+        val handle = coroutineContext.job.invokeOnCompletion { cancelled.set(true) }
+        try {
+            val count = withContext(Dispatchers.Default) {
+                try {
+                    PingEngine.diagnoseWithCount(
+                        net = activeNet,
+                        bestEffort = bestEffort,
+                        shouldCancel = { cancelled.get() }
+                    ).first.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    1
+                }
             }
+            if (!cancelled.get()) {
+                value = count
+            }
+        } finally {
+            handle.dispose()
         }
     }
     var pingEstimateJob by remember(doc) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    DisposableEffect(doc) {
+        onDispose {
+            pingEstimateJob?.cancel()
+            PingEngine.clearCaches()
+            ConnectivityEstimator.clearCache()
+        }
+    }
 
     fun setWriteModeEnabled(enabled: Boolean) {
         writeMode = enabled
@@ -167,10 +205,141 @@ fun PacketTracerViewerDialog(
                 modifier = Modifier.fillMaxSize(),
                 color = Color(0xFFF1F5F9)
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isWide = maxWidth > maxHeight
+                val compactLandscape = isWide && maxHeight < 520.dp
                 Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                    // Top Bar
+                    // Top Bar (collapses into one slim row on landscape phones to maximize map area)
                     Surface(color = Color.White, shadowElevation = 3.dp) {
+                        if (compactLandscape) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFF2563EB)
+                                ) {
+                                    Text(
+                                        text = if (doc.isActivity) "PKA" else "PKT",
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = doc.fileName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.5.sp,
+                                    color = Color(0xFF14202B),
+                                    modifier = Modifier.widthIn(max = 170.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    availableTabs.forEach { tab ->
+                                        val selected = activeTab == tab
+                                        Surface(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clickable { activeTab = tab }
+                                                .testTag("pt_tab_${tab.name.lowercase()}"),
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (selected) Color(0xFFDBEAFE) else Color(0xFFF1F5F9)
+                                        ) {
+                                            Text(
+                                                text = tab.title,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) Color(0xFF1D4ED8) else Color(0xFF334155)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (hasEdits) {
+                                    IconButton(
+                                        onClick = {
+                                            cli.reset()
+                                            saveNotice = null
+                                            notifyCliChanged()
+                                        },
+                                        modifier = Modifier.testTag("pt_viewer_reset_edits")
+                                    ) {
+                                        Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset edits", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (writeMode && hasEdits && doc.sourcePath != null) {
+                                    IconButton(
+                                        enabled = !saveBusy,
+                                        onClick = {
+                                            saveBusy = true
+                                            saveNotice = null
+                                            val beforeNet = cli.original
+                                            val afterNet = cli.net
+                                            scope.launch {
+                                                val msg = withContext(Dispatchers.IO) {
+                                                    PkaSave.save(context, doc, beforeNet, afterNet, bestEffort)
+                                                }
+                                                saveNotice = msg
+                                                saveBusy = false
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("pt_viewer_save_copy")
+                                    ) {
+                                        Icon(Icons.Rounded.SaveAs, contentDescription = "Save copy", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                Icon(
+                                    imageVector = if (writeMode) Icons.Rounded.Edit else Icons.Rounded.Lock,
+                                    contentDescription = if (writeMode) "Read / Write mode" else "Read-Only mode",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (writeMode) Color(0xFF1D4ED8) else Color(0xFF0E8A5F)
+                                )
+                                Switch(
+                                    checked = writeMode,
+                                    onCheckedChange = { setWriteModeEnabled(it) },
+                                    modifier = Modifier.testTag("pt_read_write_switch")
+                                )
+                                IconButton(
+                                    onClick = {
+                                        if (exportBusy) return@IconButton
+                                        exportBusy = true
+                                        exportError = null
+                                        scope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                runCatching { PacketTracerExport.exportToSettingsFolder(context, liveDoc) }
+                                            }
+                                            exportBusy = false
+                                            res.onSuccess { exportedRef = it }
+                                                .onFailure { exportError = it.message ?: "Export failed." }
+                                        }
+                                    },
+                                    enabled = !exportBusy,
+                                    modifier = Modifier.testTag("pt_export_txt_button")
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = "Export", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.testTag("pt_viewer_close")
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close Packet Tracer Viewer", modifier = Modifier.size(19.dp))
+                                }
+                            }
+                        } else {
                         Column {
                             Row(
                                 modifier = Modifier
@@ -254,6 +423,9 @@ fun PacketTracerViewerDialog(
                                 }
                             }
 
+                            PtHeaderRows(
+                                wide = isWide,
+                                first = {
                             // Compact Read-Only / Read & Write mode bar (gives maximum vertical space to the map)
                             Surface(
                                 color = if (writeMode) Color(0xFFEFF6FF) else Color(0xFFF8FAFC),
@@ -331,7 +503,8 @@ fun PacketTracerViewerDialog(
                                     )
                                 }
                             }
-
+                                },
+                                second = {
                             // Tab Strip (scrollable so "Instructions" is never clipped on narrow phones)
                             PrimaryScrollableTabRow(
                                 selectedTabIndex = availableTabs.indexOf(activeTab).coerceAtLeast(0),
@@ -355,6 +528,9 @@ fun PacketTracerViewerDialog(
                                     )
                                 }
                             }
+                                }
+                            )
+                        }
                         }
                     }
 
@@ -520,7 +696,11 @@ fun PacketTracerViewerDialog(
                                     estimateAsync(sourceIdx, destIdx, forceBestEffort = true, animateOnTopology = false)
                                 }
                             )
-                            PtViewerTab.XML -> PacketTracerXmlPane(doc = doc)
+                            PtViewerTab.XML -> PacketTracerXmlPane(
+                                doc = doc,
+                                onOpenExportedFile = onOpenExportedFile,
+                                onShareExportedFile = onShareExportedFile
+                            )
                         }
                     }
                 }
@@ -579,20 +759,54 @@ fun PacketTracerViewerDialog(
  * so long stripped-section lists never crowd out the XML viewer.
  */
 @Composable
-private fun PacketTracerXmlPane(doc: PtDocument) {
+private fun PtHeaderRows(
+    wide: Boolean,
+    first: @Composable () -> Unit,
+    second: @Composable () -> Unit
+) {
+    if (wide) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { first() }
+            Box(Modifier.weight(1f)) { second() }
+        }
+    } else {
+        Column {
+            first()
+            second()
+        }
+    }
+}
+
+@Composable
+private fun PacketTracerXmlPane(
+    doc: PtDocument,
+    onOpenExportedFile: (Uri, String) -> Unit,
+    onShareExportedFile: (Uri, String, String) -> Unit
+) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val previewSuffix = if (doc.sanitizedXmlTotalChars > doc.sanitizedXml.length) " (preview)" else ""
+    val totalChars = maxOf(doc.sanitizedXmlTotalChars, doc.sanitizedXml.length)
+    val totalKb = (totalChars / 1024).coerceAtLeast(1)
+    val isPreview = totalChars > doc.sanitizedXml.length
+    val needsFullDialog = totalChars > PacketTracerExport.XML_CLIPBOARD_SAFE_CHARS
     val strippedCount = doc.strippedSections.size
+
+    var showFullXmlDialog by remember(doc) { mutableStateOf(false) }
+    var xmlStatus by remember(doc) { mutableStateOf<String?>(null) }
+    var savingXml by remember(doc) { mutableStateOf(false) }
+
+    val previewSuffix = if (isPreview) " (preview · tap Save XML or Copy All)" else ""
     val compactSummary = buildString {
-        append("${doc.pipelineUsed} · ${doc.rawXmlCharCount / 1024}→${doc.sanitizedXmlTotalChars / 1024} KB$previewSuffix")
+        append("${doc.pipelineUsed} · ${doc.rawXmlCharCount / 1024}→${totalChars / 1024} KB$previewSuffix")
         if (strippedCount > 0) append(" · $strippedCount stripped")
     }
     val fullDetails = buildString {
         append("Pipeline: ${doc.pipelineUsed} · ")
         append("Raw XML: ${doc.rawXmlCharCount / 1024} KB · ")
-        append("Sanitized: ${doc.sanitizedXmlTotalChars / 1024} KB")
-        if (doc.sanitizedXmlTotalChars > doc.sanitizedXml.length) {
-            append(" (showing preview)")
+        append("Sanitized: ${totalChars / 1024} KB")
+        if (isPreview) {
+            append(" (showing 200 KB preview · full $totalKb KB available via Save XML or Copy All)")
         }
         if (strippedCount > 0) {
             append("\nStripped ($strippedCount): ${doc.strippedSections.joinToString(", ")}")
@@ -725,10 +939,300 @@ private fun PacketTracerXmlPane(doc: PtDocument) {
                 text = doc.sanitizedXml,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxWidth(),
+                copyLabel = if (needsFullDialog) "Copy All ($totalKb KB)" else "Copy",
+                onCopyOverride = {
+                    if (!needsFullDialog) {
+                        val ok = PacketTracerExport.copyPlainTextToClipboard(
+                            context = context,
+                            label = doc.fileName,
+                            text = doc.sanitizedXml
+                        )
+                        if (ok) {
+                            xmlStatus = "Copied all XML ($totalKb KB)"
+                        } else {
+                            showFullXmlDialog = true
+                        }
+                    } else {
+                        showFullXmlDialog = true
+                    }
+                },
+                extraActionLabel = if (savingXml) "Saving..." else if (needsFullDialog) "Save XML" else null,
+                onExtraAction = if (needsFullDialog) {
+                    { showFullXmlDialog = true }
+                } else {
+                    null
+                },
+                statusMessage = xmlStatus
             )
         }
     }
+
+    if (showFullXmlDialog) {
+        FullXmlCopyDialog(
+            doc = doc,
+            totalChars = totalChars,
+            onDismiss = { showFullXmlDialog = false },
+            onOpenExportedFile = onOpenExportedFile,
+            onShareExportedFile = onShareExportedFile,
+            onSavedStatus = { msg -> xmlStatus = msg },
+            onBusyChanged = { busy -> savingXml = busy }
+        )
+    }
+}
+
+@Composable
+private fun FullXmlCopyDialog(
+    doc: PtDocument,
+    totalChars: Int,
+    onDismiss: () -> Unit,
+    onOpenExportedFile: (Uri, String) -> Unit,
+    onShareExportedFile: (Uri, String, String) -> Unit,
+    onSavedStatus: (String) -> Unit,
+    onBusyChanged: (Boolean) -> Unit
+) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val chunkSize = PacketTracerExport.XML_CLIPBOARD_SAFE_CHARS
+    val totalKb = (totalChars / 1024).coerceAtLeast(1)
+    val totalParts = remember(totalChars) { PacketTracerExport.xmlChunkCount(totalChars, chunkSize) }
+
+    var busy by remember { mutableStateOf(false) }
+    var savedRef by remember(doc) { mutableStateOf<OutputFileRef?>(null) }
+    var feedback by remember(doc) { mutableStateOf<String?>(null) }
+    var isError by remember(doc) { mutableStateOf(false) }
+    var nextPart by remember(doc) { mutableIntStateOf(0) }
+    val copiedParts = remember(doc) { mutableStateListOf<Int>() }
+
+    fun setBusyState(value: Boolean) {
+        busy = value
+        onBusyChanged(value)
+    }
+
+    fun copyPart(index: Int) {
+        if (busy) return
+        val clamped = index.coerceIn(0, totalParts - 1)
+        setBusyState(true)
+        isError = false
+        feedback = "Reading part ${clamped + 1} of $totalParts..."
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { PacketTracerExport.readXmlChunk(context, doc, clamped, chunkSize) }
+            }
+            setBusyState(false)
+            result.onSuccess { chunk ->
+                val ok = PacketTracerExport.copyPlainTextToClipboard(
+                    context = context,
+                    label = "${doc.fileName} (part ${clamped + 1}/$totalParts)",
+                    text = chunk
+                )
+                if (ok) {
+                    if (clamped !in copiedParts) copiedParts.add(clamped)
+                    val partKb = (chunk.length / 1024).coerceAtLeast(1)
+                    isError = false
+                    feedback = "Copied part ${clamped + 1} of $totalParts ($partKb KB)."
+                    onSavedStatus("Copied part ${clamped + 1}/$totalParts ($partKb KB)")
+                    if (clamped + 1 < totalParts) nextPart = clamped + 1
+                } else {
+                    isError = true
+                    feedback = "Clipboard rejected this part. Use Save Full .xml File or Share Full .xml instead."
+                }
+            }.onFailure { err ->
+                isError = true
+                feedback = err.message ?: "Failed to read XML part."
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Full XML ($totalKb KB)", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Android's clipboard only allows ~250 KB per paste, so a $totalKb KB XML file can't fit in one copy. Save or share the entire file in one tap, or copy every part in order.",
+                    fontSize = 12.5.sp,
+                    color = Color(0xFF475569),
+                    lineHeight = 18.sp
+                )
+
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        setBusyState(true)
+                        isError = false
+                        feedback = "Saving full $totalKb KB XML..."
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { PacketTracerExport.exportXmlToSettingsFolder(context, doc) }
+                            }
+                            setBusyState(false)
+                            res.onSuccess { ref ->
+                                savedRef = ref
+                                isError = false
+                                feedback = "Saved full XML: ${ref.fileName}"
+                                onSavedStatus("Saved full XML: ${ref.fileName}")
+                            }.onFailure { err ->
+                                isError = true
+                                feedback = err.message ?: "Could not save full XML file."
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pt_xml_save_full_button")
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save Full .xml File ($totalKb KB)")
+                }
+
+                savedRef?.let { ref ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFDFF5EC)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color(0xFF0E8A5F), modifier = Modifier.size(16.dp))
+                            Text(
+                                text = ref.fileName,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 11.5.sp,
+                                color = Color(0xFF0E8A5F),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(onClick = { onShareExportedFile(ref.uri, ref.mimeType, ref.fileName) }) {
+                                Text("Share", fontSize = 12.sp)
+                            }
+                            TextButton(onClick = { onOpenExportedFile(ref.uri, ref.mimeType) }) {
+                                Text("Open", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        setBusyState(true)
+                        isError = false
+                        feedback = "Preparing full XML to share..."
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { PacketTracerExport.prepareShareableXmlFile(context, doc) }
+                            }
+                            setBusyState(false)
+                            res.onSuccess { (uri, name) ->
+                                feedback = null
+                                onShareExportedFile(uri, "application/xml", name)
+                            }.onFailure { err ->
+                                isError = true
+                                feedback = err.message ?: "Could not share full XML."
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pt_xml_share_full_button")
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share Full .xml File")
+                }
+
+                HorizontalDivider(color = Color(0xFFE2E8F0))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Copy All in Parts (~${chunkSize / 1024} KB each)",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF0F172A)
+                    )
+                    Text(
+                        text = "${copiedParts.size}/$totalParts",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF2563EB)
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { (copiedParts.size.toFloat() / totalParts.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                FilledTonalButton(
+                    enabled = !busy,
+                    onClick = { copyPart(nextPart) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pt_xml_copy_next_part_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (copiedParts.size >= totalParts) "All $totalParts Parts Copied (Tap to Copy Part ${nextPart + 1})"
+                        else "Copy Part ${nextPart + 1} of $totalParts"
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (idx in 0 until totalParts) {
+                        val isCopied = idx in copiedParts
+                        val isCurrent = idx == nextPart
+                        FilterChip(
+                            selected = isCurrent || isCopied,
+                            onClick = {
+                                nextPart = idx
+                                copyPart(idx)
+                            },
+                            label = {
+                                Text(
+                                    if (isCopied) "✓ ${idx + 1}" else "${idx + 1}",
+                                    fontSize = 12.sp
+                                )
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("pt_xml_part_${idx + 1}")
+                        )
+                    }
+                }
+
+                if (busy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                feedback?.let { msg ->
+                    Text(
+                        text = msg,
+                        fontSize = 12.sp,
+                        color = if (isError) Color(0xFFC43B3B) else Color(0xFF0E8A5F),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("pt_xml_full_dialog_done")) {
+                Text("Done")
+            }
+        }
+    )
 }
 
 @Composable

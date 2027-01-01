@@ -527,6 +527,7 @@ internal fun TopologyMinimap(
     focusedDeviceIndex: Int?,
     pathDeviceIndices: Set<Int>,
     onJumpToWorld: (Float, Float) -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (canvasSize.width <= 0 || canvasSize.height <= 0 || devices.isEmpty()) return
@@ -588,7 +589,10 @@ internal fun TopologyMinimap(
 
     Surface(
         modifier = modifier
-            .size(width = 116.dp, height = 78.dp)
+            .size(
+                width = if (compact) 88.dp else 116.dp,
+                height = if (compact) 56.dp else 78.dp
+            )
             .testTag("pt_topology_minimap"),
         shape = RoundedCornerShape(10.dp),
         color = Color.White.copy(alpha = 0.90f),

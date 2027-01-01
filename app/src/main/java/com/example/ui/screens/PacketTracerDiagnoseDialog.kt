@@ -28,7 +28,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.packettracer.AutoFix
@@ -117,18 +120,33 @@ fun PacketTracerDiagnoseDialog(
         }
     }
     val diagnoseState by produceState<Pair<List<DiagnoseIssue>, Int>?>(
-        initialValue = null,
+        initialValue = activeNet?.let { PingEngine.getCachedDiagnose(it, bestEffort) },
         activeNet,
         rev,
         bestEffort
     ) {
         val currentNet = activeNet
-        value = if (currentNet == null) {
-            null
-        } else {
-            withContext(Dispatchers.Default) {
-                val found = try {
-                    PingEngine.diagnose(currentNet, bestEffort = bestEffort)
+        if (currentNet == null) {
+            value = null
+            return@produceState
+        }
+        PingEngine.getCachedDiagnose(currentNet, bestEffort)?.let { cached ->
+            value = cached
+            return@produceState
+        }
+        value = null
+        val cancelled = AtomicBoolean(false)
+        val completionHandle = coroutineContext.job.invokeOnCompletion { cancelled.set(true) }
+        try {
+            val result = withContext(Dispatchers.Default) {
+                try {
+                    PingEngine.diagnoseWithCount(
+                        net = currentNet,
+                        bestEffort = bestEffort,
+                        shouldCancel = { cancelled.get() }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
                     listOf(
                         DiagnoseIssue(
@@ -138,11 +156,14 @@ fun PacketTracerDiagnoseDialog(
                             what = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName,
                             how = "Report this text with the file."
                         )
-                    )
+                    ) to 0
                 }
-                val bypassed = if (bestEffort) PingEngine.countUnsupportedLines(currentNet) else 0
-                found to bypassed
             }
+            if (!cancelled.get()) {
+                value = result
+            }
+        } finally {
+            completionHandle.dispose()
         }
     }
     val issues = diagnoseState?.first ?: emptyList()

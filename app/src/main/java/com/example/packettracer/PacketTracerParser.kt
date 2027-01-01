@@ -23,8 +23,9 @@ object PacketTracerParser {
             } else {
                 parser.parse(InputSource(StringReader(decodeResult.sanitizedXml)), handler)
             }
-        } finally {
+        } catch (t: Throwable) {
             tempFile?.let { runCatching { it.delete() } }
+            throw t
         }
 
         if (!handler.sawPt5) error("Missing PACKETTRACER5 network block.")
@@ -62,6 +63,7 @@ object PacketTracerParser {
             isActivity = decodeResult.isActivity,
             sanitizedXml = decodeResult.sanitizedXml,
             sanitizedXmlTotalChars = decodeResult.sanitizedXmlTotalChars,
+            sanitizedXmlFilePath = tempFile?.takeIf { it.exists() }?.absolutePath,
             pipelineUsed = decodeResult.pipelineUsed,
             rawByteCount = decodeResult.rawByteCount,
             rawXmlCharCount = decodeResult.rawXmlCharCount,

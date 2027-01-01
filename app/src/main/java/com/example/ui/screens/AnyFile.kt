@@ -138,14 +138,24 @@ private fun highlight(line: String, terms: List<String>): AnnotatedString = buil
 @Composable
 private fun PadChip(label: String, on: Boolean = false, click: () -> Unit) {
     Text(label,
-        Modifier.padding(end = 6.dp).clip(RoundedCornerShape(8.dp))
+        Modifier.padding(end = 6.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
             .background(if (on) Color(0xFF5B4BE0) else Color(0xFFEDEAF6))
             .clickable(onClick = click).padding(horizontal = 10.dp, vertical = 6.dp),
         color = if (on) Color.White else Color(0xFF4A3F8F), fontSize = 12.sp, maxLines = 1)
 }
 
 @Composable
-internal fun TextPad(text: String, modifier: Modifier) {
+internal fun TextPad(
+    text: String,
+    modifier: Modifier,
+    copyLabel: String = "Copy",
+    onCopyOverride: (() -> Unit)? = null,
+    extraActionLabel: String? = null,
+    onExtraAction: (() -> Unit)? = null,
+    statusMessage: String? = null
+) {
     val lines = remember(text) { text.split('\n').flatMap { it.chunked(2000).ifEmpty { listOf("") } } }
     var zoom by remember { mutableStateOf(1f) }
     var panX by remember { mutableStateOf(0f) }
@@ -153,9 +163,11 @@ internal fun TextPad(text: String, modifier: Modifier) {
     var only by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf("") }
-    val clip = LocalClipboardManager.current
+    var localStatus by remember(text) { mutableStateOf<String?>(null) }
+    var showLargeCopyDialog by remember(text) { mutableStateOf(false) }
+    val ctx = LocalContext.current
     // Pins are saved, so they stay until they are removed
-    val prefs = LocalContext.current.getSharedPreferences("pins", Context.MODE_PRIVATE)
+    val prefs = ctx.getSharedPreferences("pins", Context.MODE_PRIVATE)
     var pins by remember { mutableStateOf(prefs.getString("list", "").orEmpty().split('\n').filter { it.isNotEmpty() }) }
     fun save(list: List<String>) {
         pins = list
@@ -166,13 +178,44 @@ internal fun TextPad(text: String, modifier: Modifier) {
     val found = remember(lines, terms, only) {
         lines.withIndex().filter { line -> !only || terms.isEmpty() || terms.any { line.value.contains(it, true) } }
     }
+    val activeStatus = statusMessage ?: localStatus
     Column(modifier.background(Color.White)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             PadChip("\uD83D\uDD0D Find", search) { search = !search }
             PadChip("Wrap", wrap) { wrap = !wrap; panX = 0f }
             PadChip("Matches", only) { only = !only }
-            PadChip("Copy") { clip.setText(AnnotatedString(text.take(200_000))) }
+            PadChip(copyLabel) {
+                if (onCopyOverride != null) {
+                    onCopyOverride()
+                } else if (text.length <= 250_000) {
+                    val ok = com.example.packettracer.PacketTracerExport.copyPlainTextToClipboard(ctx, "Text", text)
+                    localStatus = if (ok) {
+                        val kb = (text.length / 1024).coerceAtLeast(1)
+                        "Copied all ($kb KB)"
+                    } else {
+                        showLargeCopyDialog = true
+                        null
+                    }
+                } else {
+                    showLargeCopyDialog = true
+                }
+            }
+            if (extraActionLabel != null && onExtraAction != null) {
+                PadChip(extraActionLabel, on = true, click = onExtraAction)
+            }
             if (zoom != 1f) PadChip("${(zoom * 100).toInt()}% reset") { zoom = 1f; panX = 0f }
+        }
+        if (activeStatus != null) {
+            Text(
+                text = activeStatus,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+                fontSize = 11.5.sp,
+                color = Color(0xFF0E8A5F),
+                fontWeight = FontWeight.Medium
+            )
         }
         if (search) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicTextField(find, { find = it.replace("\n", "") },
@@ -256,6 +299,112 @@ internal fun TextPad(text: String, modifier: Modifier) {
             }
         }
     }
+    if (showLargeCopyDialog) {
+        LargeTextCopyDialog(
+            text = text,
+            onDismiss = { showLargeCopyDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun LargeTextCopyDialog(
+    text: String,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val chunkSize = 250_000
+    val totalParts = remember(text) {
+        ((text.length.toLong() + chunkSize - 1L) / chunkSize).toInt().coerceAtLeast(1)
+    }
+    val copiedParts = remember(text) { mutableStateListOf<Int>() }
+    var nextPart by remember(text) { mutableIntStateOf(0) }
+    var feedback by remember(text) { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Copy Full Text (${text.length / 1024} KB)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Android's clipboard holds about 250 KB per paste. Share the full text as a file or copy every part in order.",
+                    fontSize = 13.sp,
+                    color = Color(0xFF475569)
+                )
+                Button(
+                    onClick = {
+                        runCatching {
+                            val dir = File(ctx.cacheDir, "converted").apply { mkdirs() }
+                            val f = File(dir, "full_text.txt")
+                            f.writeText(text, Charsets.UTF_8)
+                            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            ctx.startActivity(Intent.createChooser(share, "Share full text").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure { feedback = "Share failed: ${it.message}" }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text("Share Full .txt File")
+                }
+                Text(
+                    "Copy in Parts (${copiedParts.size}/$totalParts copied):",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF0F172A)
+                )
+                FilledTonalButton(
+                    onClick = {
+                        val idx = nextPart.coerceIn(0, totalParts - 1)
+                        val start = idx * chunkSize
+                        val end = minOf(text.length, start + chunkSize)
+                        val ok = com.example.packettracer.PacketTracerExport.copyPlainTextToClipboard(
+                            ctx, "Part ${idx + 1}/$totalParts", text.substring(start, end)
+                        )
+                        if (ok) {
+                            if (idx !in copiedParts) copiedParts.add(idx)
+                            feedback = "Copied part ${idx + 1} of $totalParts (${(end - start) / 1024} KB)."
+                            if (idx + 1 < totalParts) nextPart = idx + 1
+                        } else {
+                            feedback = "Clipboard rejected this part. Try Share Full .txt File."
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text("Copy Part ${nextPart + 1} of $totalParts")
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (idx in 0 until totalParts) {
+                        val done = idx in copiedParts
+                        PadChip(if (done) "✓ ${idx + 1}" else "${idx + 1}", on = idx == nextPart) {
+                            nextPart = idx
+                            val start = idx * chunkSize
+                            val end = minOf(text.length, start + chunkSize)
+                            if (com.example.packettracer.PacketTracerExport.copyPlainTextToClipboard(
+                                    ctx, "Part ${idx + 1}/$totalParts", text.substring(start, end)
+                                )
+                            ) {
+                                if (idx !in copiedParts) copiedParts.add(idx)
+                                feedback = "Copied part ${idx + 1} of $totalParts (${(end - start) / 1024} KB)."
+                            }
+                        }
+                    }
+                }
+                feedback?.let {
+                    Text(it, fontSize = 12.sp, color = Color(0xFF0E8A5F), fontWeight = FontWeight.Medium)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
 }
 
 @Composable

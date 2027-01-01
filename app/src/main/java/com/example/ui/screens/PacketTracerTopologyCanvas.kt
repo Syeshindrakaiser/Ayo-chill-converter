@@ -56,7 +56,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.packettracer.*
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
@@ -119,6 +122,10 @@ fun PacketTracerTopologyCanvas(
     var multiRunToken by remember(doc) { mutableIntStateOf(0) }
     var isMultiPlaying by remember(doc) { mutableStateOf(false) }
     var multiSpeed by remember(doc) { mutableFloatStateOf(1f) }
+    var multiPingJob by remember(doc) { mutableStateOf<Job?>(null) }
+    var multiPingCancel by remember(doc) { mutableStateOf<AtomicBoolean?>(null) }
+    var isMultiComputing by remember(doc) { mutableStateOf(false) }
+    var multiError by remember(doc) { mutableStateOf<String?>(null) }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var lastFitIsLandscape by remember(doc) { mutableStateOf<Boolean?>(null) }
@@ -129,9 +136,80 @@ fun PacketTracerTopologyCanvas(
     var didInitialFit by remember(doc) { mutableStateOf(false) }
     var diagnosticDialogResult by remember(doc) { mutableStateOf<ConnectivityResult?>(null) }
     val scope = rememberCoroutineScope()
+    val toastContext = androidx.compose.ui.platform.LocalContext.current
     val iconSpriteCache = remember { DeviceIconSpriteCache() }
     val textCache = remember(doc) { TopologyTextCache() }
     val drawScratch = remember { TopologyDrawScratch() }
+
+    fun cancelMultiPingCompute() {
+        multiPingCancel?.set(true)
+        multiPingJob?.cancel()
+        multiPingJob = null
+        multiPingCancel = null
+        isMultiComputing = false
+    }
+
+    fun launchMultiPing(
+        senders: List<Int>,
+        receivers: List<Int>,
+        useBestEffort: Boolean,
+        clearOverlayFirst: Boolean
+    ) {
+        if (senders.isEmpty() || receivers.isEmpty()) return
+        if (isMultiComputing) return
+        val pairCount = senders.size * receivers.size
+        if (pairCount >= 10) {
+            android.widget.Toast.makeText(
+                toastContext,
+                "Computing $pairCount pings...",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        multiError = null
+        val cancelFlag = AtomicBoolean(false)
+        multiPingCancel = cancelFlag
+        isMultiComputing = true
+        multiPingJob = scope.launch {
+            try {
+                val built = withContext(Dispatchers.Default) {
+                    buildMultiPingPairs(
+                        doc = doc,
+                        senderIndices = senders,
+                        receiverIndices = receivers,
+                        bestEffort = useBestEffort,
+                        shouldCancel = { cancelFlag.get() }
+                    )
+                }
+                if (cancelFlag.get()) return@launch
+                if (built.isNotEmpty()) {
+                    if (clearOverlayFirst) onClearConnectivityOverlay()
+                    multiPairs = built
+                    multiRunToken++
+                    isMultiPlaying = true
+                } else {
+                    multiError = "No valid ping pairs found."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!cancelFlag.get()) {
+                    multiError = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+                }
+            } finally {
+                if (multiPingCancel === cancelFlag) {
+                    multiPingCancel = null
+                    multiPingJob = null
+                    isMultiComputing = false
+                }
+            }
+        }
+    }
+
+    DisposableEffect(doc) {
+        onDispose {
+            cancelMultiPingCompute()
+        }
+    }
 
     // Auto-exit Multi Ping overlay if a single ping is launched externally (e.g. Check tab)
     LaunchedEffect(pingRunToken, connectivityResult) {
@@ -169,11 +247,12 @@ fun PacketTracerTopologyCanvas(
         for (indices in groups.values) {
             if (indices.size <= 1) continue
             val mid = (indices.size - 1) / 2f
+            val step = if (indices.size <= 6) 1f else (6f / indices.size.toFloat())
             indices.forEachIndexed { k, linkPos ->
                 val link = displayLinks[linkPos]
                 // Keep consistent normal direction regardless of from/to ordering
                 val sign = if (link.fromDeviceIndex <= link.toDeviceIndex) 1f else -1f
-                offsets[linkPos] = (k - mid) * sign
+                offsets[linkPos] = (k - mid) * step * sign
             }
         }
         offsets
@@ -350,14 +429,18 @@ fun PacketTracerTopologyCanvas(
 
     val textMeasurer = rememberTextMeasurer()
 
-    Column(modifier = modifier.fillMaxSize().background(Color(0xFFF6F8FB))) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(Color(0xFFF6F8FB))) {
+        val isWide = maxWidth > maxHeight
+        val compactLandscape = isWide && maxHeight < 460.dp
+        val canShowCompactMinimap = !compactLandscape || maxHeight >= 180.dp
+    Column(modifier = Modifier.fillMaxSize()) {
         // Sleek horizontal action & layer strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color.White)
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = if (compactLandscape) 2.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -567,6 +650,8 @@ fun PacketTracerTopologyCanvas(
                 FilterChip(
                     selected = true,
                     onClick = {
+                        cancelMultiPingCompute()
+                        multiError = null
                         multiPairs = emptyList()
                         isMultiPlaying = false
                         singlePingSender = null
@@ -630,9 +715,19 @@ fun PacketTracerTopologyCanvas(
                 receiverCount = multiReceivers.size,
                 tapTarget = multiTapTarget,
                 runStyle = multiRunStyle,
+                isComputing = isMultiComputing,
+                errorText = multiError,
                 onSelectTapTarget = { multiTapTarget = it },
-                onSelectRunStyle = { multiRunStyle = it },
+                onSelectRunStyle = { style ->
+                    multiRunStyle = style
+                    if (multiPairs.isNotEmpty()) {
+                        multiRunToken++
+                        isMultiPlaying = true
+                    }
+                },
                 onClearSelection = {
+                    cancelMultiPingCompute()
+                    multiError = null
                     multiSenders = emptyList()
                     multiReceivers = emptyList()
                     multiPairs = emptyList()
@@ -640,21 +735,15 @@ fun PacketTracerTopologyCanvas(
                     multiTapTarget = MultiTapTarget.SENDER
                 },
                 onRunPing = {
-                    val senders = multiSenders.toList()
-                    val receivers = multiReceivers.toList()
-                    scope.launch {
-                        val built = withContext(Dispatchers.Default) {
-                            buildMultiPingPairs(doc, senders, receivers, bestEffort = bestEffort)
-                        }
-                        if (built.isNotEmpty()) {
-                            onClearConnectivityOverlay()
-                            multiPairs = built
-                            multiRunToken++
-                            isMultiPlaying = true
-                        }
-                    }
+                    launchMultiPing(
+                        senders = multiSenders.toList(),
+                        receivers = multiReceivers.toList(),
+                        useBestEffort = bestEffort,
+                        clearOverlayFirst = true
+                    )
                 },
                 onExitMode = {
+                    cancelMultiPingCompute()
                     pingToolMode = PingToolMode.INSPECT
                 }
             )
@@ -1166,18 +1255,20 @@ fun PacketTracerTopologyCanvas(
                     }
                 }
 
-                // 7. Port labels rendered cleanly above icons/cables with O(1) spatial-grid collision avoidance
-                val minPortScale = if (denseMap) 1.05f else 0.48f
+                // 7. Port labels rendered cleanly above icons/cables with O(1) collision avoidance and dense-map cap
+                val minPortScale = if (denseMap) 1.18f else 0.48f
                 if (showPorts && scale >= minPortScale) {
-                    for (link in displayLinks) {
+                    val maxPortLabels = if (denseMap) 80 else 400
+                    var drawnPortLabels = 0
+                    val allowPassivePortLabels = !denseMap || scale >= 1.85f
+                    // Pass A: active path / focused links always get priority
+                    for (h in 0 until highlightedLinks.size) {
+                        if (drawnPortLabels >= maxPortLabels) break
+                        val (linkPos, p1, p2) = highlightedLinks[h]
+                        val link = displayLinks[linkPos]
                         val fromDev = doc.devices.getOrNull(link.fromDeviceIndex) ?: continue
                         val toDev = doc.devices.getOrNull(link.toDeviceIndex) ?: continue
-                        val wp1 = devicePositions[fromDev.index] ?: Offset(fromDev.x, fromDev.y)
-                        val wp2 = devicePositions[toDev.index] ?: Offset(toDev.x, toDev.y)
-                        val p1 = worldToScreen(wp1.x, wp1.y, scale, offset)
-                        val p2 = worldToScreen(wp2.x, wp2.y, scale, offset)
-                        if (!segmentIntersectsRect(p1, p2, viewMinX, viewMinY, viewMaxX, viewMaxY)) continue
-                        drawPtLinkPortLabels(
+                        drawnPortLabels += drawPtLinkPortLabels(
                             doc = doc,
                             link = link,
                             fromDev = fromDev,
@@ -1186,6 +1277,36 @@ fun PacketTracerTopologyCanvas(
                             p2 = p2,
                             scale = scale,
                             denseMap = denseMap,
+                            strictNoOverlap = false,
+                            textMeasurer = textMeasurer,
+                            textCache = textCache,
+                            labelGrid = labelGrid
+                        )
+                    }
+                    // Pass B: non-overlapping labels on remaining visible links
+                    for (linkPos in displayLinks.indices) {
+                        if (drawnPortLabels >= maxPortLabels) break
+                        if (hasFocus && displayLinks[linkPos].fromDeviceIndex != focusedDeviceIndex && displayLinks[linkPos].toDeviceIndex != focusedDeviceIndex) continue
+                        if (inPathLinkFlags[linkPos]) continue
+                        val link = displayLinks[linkPos]
+                        val fromDev = doc.devices.getOrNull(link.fromDeviceIndex) ?: continue
+                        val toDev = doc.devices.getOrNull(link.toDeviceIndex) ?: continue
+                        if (!allowPassivePortLabels && (fromDev.isPassiveCabling() || toDev.isPassiveCabling())) continue
+                        val wp1 = devicePositions[fromDev.index] ?: Offset(fromDev.x, fromDev.y)
+                        val wp2 = devicePositions[toDev.index] ?: Offset(toDev.x, toDev.y)
+                        val p1 = worldToScreen(wp1.x, wp1.y, scale, offset)
+                        val p2 = worldToScreen(wp2.x, wp2.y, scale, offset)
+                        if (!segmentIntersectsRect(p1, p2, viewMinX, viewMinY, viewMaxX, viewMaxY)) continue
+                        drawnPortLabels += drawPtLinkPortLabels(
+                            doc = doc,
+                            link = link,
+                            fromDev = fromDev,
+                            toDev = toDev,
+                            p1 = p1,
+                            p2 = p2,
+                            scale = scale,
+                            denseMap = denseMap,
+                            strictNoOverlap = denseMap,
                             textMeasurer = textMeasurer,
                             textCache = textCache,
                             labelGrid = labelGrid
@@ -1193,7 +1314,7 @@ fun PacketTracerTopologyCanvas(
                     }
                 }
 
-                // 8. Live animated ICMP PDU envelope(s) & outcome burst(s)
+                // 8. Live animated ICMP PDU envelope(s) & outcome burst(s) (text & path cached)
                 if (multiActive && multiFrame.active) {
                     for (env in multiFrame.envelopes) {
                         val wp1 = anyDevicePos(env.fromIdx) ?: continue
@@ -1216,7 +1337,9 @@ fun PacketTracerTopologyCanvas(
                             fillColor = env.color,
                             isReply = env.isReply,
                             scale = scale,
-                            textMeasurer = textMeasurer
+                            textMeasurer = textMeasurer,
+                            textCache = textCache,
+                            scratchPath = drawScratch.path
                         )
                     }
                     for (burst in multiFrame.bursts) {
@@ -1228,7 +1351,9 @@ fun PacketTracerTopologyCanvas(
                             kind = burst.kind,
                             label = burst.label,
                             scale = scale,
-                            textMeasurer = textMeasurer
+                            textMeasurer = textMeasurer,
+                            textCache = textCache,
+                            scratchPath = drawScratch.path
                         )
                     }
                 } else if (pingFrame.active) {
@@ -1257,7 +1382,9 @@ fun PacketTracerTopologyCanvas(
                                 fillColor = envColor,
                                 isReply = pingFrame.isReplyLeg,
                                 scale = scale,
-                                textMeasurer = textMeasurer
+                                textMeasurer = textMeasurer,
+                                textCache = textCache,
+                                scratchPath = drawScratch.path
                             )
                         }
                     }
@@ -1274,7 +1401,9 @@ fun PacketTracerTopologyCanvas(
                                 kind = burstKind,
                                 label = pingFrame.burstLabel,
                                 scale = scale,
-                                textMeasurer = textMeasurer
+                                textMeasurer = textMeasurer,
+                                textCache = textCache,
+                                scratchPath = drawScratch.path
                             )
                         }
                     }
@@ -1310,7 +1439,10 @@ fun PacketTracerTopologyCanvas(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(top = 8.dp, start = 10.dp)
+                        .padding(
+                            top = if (isWide && !showSearch) 62.dp else 8.dp,
+                            start = 10.dp
+                        )
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { onDeviceTap(focusedDev) }
@@ -1355,10 +1487,15 @@ fun PacketTracerTopologyCanvas(
 
             // Legend overlay
             if (showLegend && !showSearch) {
+                val legendTop = when {
+                    isWide && focusedDev != null -> 116.dp
+                    isWide || focusedDev != null -> 62.dp
+                    else -> 10.dp
+                }
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(top = if (focusedDev != null) 62.dp else 10.dp, start = 10.dp, end = 12.dp)
+                        .padding(top = legendTop, start = 10.dp, end = 12.dp)
                         .widthIn(max = 250.dp),
                     shape = RoundedCornerShape(14.dp),
                     color = Color.White.copy(alpha = 0.96f),
@@ -1389,12 +1526,16 @@ fun PacketTracerTopologyCanvas(
                 }
             }
 
-            // Compact top-right zoom bar (-, Fit, +), hidden while search input is open
+            // Compact zoom bar (-, Fit, +): TopStart in wide/landscape (away from minimap), TopEnd in portrait
             if (!showSearch) {
                 Surface(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 8.dp, end = 10.dp),
+                        .align(if (isWide) Alignment.TopStart else Alignment.TopEnd)
+                        .padding(
+                            top = 8.dp,
+                            start = if (isWide) 10.dp else 0.dp,
+                            end = if (isWide) 0.dp else 10.dp
+                        ),
                     shape = RoundedCornerShape(14.dp),
                     color = Color.White.copy(alpha = 0.94f),
                     shadowElevation = 4.dp,
@@ -1496,8 +1637,10 @@ fun PacketTracerTopologyCanvas(
                     )
                 }
                 else -> {
-                    val showMinimap by remember(denseMap) {
-                        derivedStateOf { denseMap && scaleState.floatValue > fitScaleRefState.floatValue * 1.15f }
+                    val showMinimap by remember(denseMap, canShowCompactMinimap) {
+                        derivedStateOf {
+                            canShowCompactMinimap && denseMap && scaleState.floatValue > fitScaleRefState.floatValue * 1.15f
+                        }
                     }
                     val zoomPct by remember {
                         derivedStateOf { (scaleState.floatValue * 100f).roundToInt() }
@@ -1506,7 +1649,11 @@ fun PacketTracerTopologyCanvas(
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 10.dp, bottom = 10.dp, end = if (showMinimap) 136.dp else 10.dp)
+                            .padding(
+                                start = 10.dp,
+                                bottom = if (compactLandscape) 6.dp else 10.dp,
+                                end = if (showMinimap) (if (compactLandscape) 108.dp else 136.dp) else 10.dp
+                            )
                             .let { base ->
                                 if (totalRackCount > 0) {
                                     base
@@ -1552,6 +1699,7 @@ fun PacketTracerTopologyCanvas(
                             offsetProvider = { offsetState.value },
                             focusedDeviceIndex = focusedDeviceIndex,
                             pathDeviceIndices = pathDevSet,
+                            compact = compactLandscape,
                             onJumpToWorld = { wx, wy ->
                                 if (canvasSize.width > 0 && canvasSize.height > 0) {
                                     val curScale = scaleState.floatValue
@@ -1563,12 +1711,13 @@ fun PacketTracerTopologyCanvas(
                             },
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 10.dp, bottom = 10.dp)
+                                .padding(end = 10.dp, bottom = if (compactLandscape) 6.dp else 10.dp)
                         )
                     }
                 }
             }
         }
+    }
     }
 
     diagnosticDialogResult?.let { diag ->
@@ -1580,18 +1729,12 @@ fun PacketTracerTopologyCanvas(
                 {
                     onToggleBestEffort(true)
                     if (multiPairs.isNotEmpty()) {
-                        val senders = multiSenders.toList()
-                        val receivers = multiReceivers.toList()
-                        scope.launch {
-                            val rebuilt = withContext(Dispatchers.Default) {
-                                buildMultiPingPairs(doc, senders, receivers, bestEffort = true)
-                            }
-                            if (rebuilt.isNotEmpty()) {
-                                multiPairs = rebuilt
-                                multiRunToken++
-                                isMultiPlaying = true
-                            }
-                        }
+                        launchMultiPing(
+                            senders = multiSenders.toList(),
+                            receivers = multiReceivers.toList(),
+                            useBestEffort = true,
+                            clearOverlayFirst = false
+                        )
                     } else {
                         onRetryBestEffort?.invoke()
                     }
@@ -1853,7 +1996,9 @@ private fun DrawScope.drawPtLinkStrokeAndMarkers(
         else -> 2.15f
     }
     val strokeW = baseStroke * scale.coerceIn(if (denseMap) 0.72f else 0.75f, 1.75f)
-    val curveOffset = parallelSlot * 16f * scale.coerceIn(0.65f, 1.35f)
+    val fanScale = scale.coerceIn(0.65f, 1.35f)
+    val maxFanOffset = 68f * fanScale
+    val curveOffset = (parallelSlot * 14f * fanScale).coerceIn(-maxFanOffset, maxFanOffset)
     val nx = -dy / dist
     val ny = dx / dist
     val midX = (p1.x + p2.x) * 0.5f
@@ -1927,7 +2072,7 @@ private fun DrawScope.drawPtLinkStrokeAndMarkers(
     }
 
     // Status triangles only when legible (avoid green-dot noise on zoomed-out 172-device views)
-    val showMarkers = !isConsole && (inCheckPath || isFocusedEdge || !denseMap || scale >= 0.78f)
+    val showMarkers = !isConsole && (inCheckPath || isFocusedEdge || !denseMap || scale >= 0.90f)
     if (!showMarkers) return
 
     val ux = dx / dist
@@ -1969,14 +2114,15 @@ private fun DrawScope.drawPtLinkPortLabels(
     p2: Offset,
     scale: Float,
     denseMap: Boolean,
+    strictNoOverlap: Boolean,
     textMeasurer: TextMeasurer,
     textCache: TopologyTextCache,
     labelGrid: SpatialRectIndex
-) {
+): Int {
     val dx = p2.x - p1.x
     val dy = p2.y - p1.y
     val dist = hypot(dx, dy)
-    if (dist < 42f) return
+    if (dist < 42f) return 0
     val r1 = deviceEffectiveRadius(fromDev, scale, denseMap)
     val r2 = deviceEffectiveRadius(toDev, scale, denseMap)
     val (hw1, hh1) = deviceVisualHalfExtent(fromDev, r1)
@@ -2010,7 +2156,7 @@ private fun DrawScope.drawPtLinkPortLabels(
     val perpY = ux
     val alongScale = scale.coerceIn(0.75f, 1.15f)
 
-    fun placeLabel(anchor: Offset, dirX: Float, dirY: Float, baseClear: Float, layout: androidx.compose.ui.text.TextLayoutResult) {
+    fun placeLabel(anchor: Offset, dirX: Float, dirY: Float, baseClear: Float, layout: androidx.compose.ui.text.TextLayoutResult): Int {
         val boxW = layout.size.width + 5f
         val boxH = layout.size.height + 2.5f
         val pad = 3.5f
@@ -2036,25 +2182,27 @@ private fun DrawScope.drawPtLinkPortLabels(
                     drawRoundRect(pillBg, boxTL, Size(boxW, boxH), CornerRadius(4f, 4f))
                     drawRoundRect(pillEdge, boxTL, Size(boxW, boxH), CornerRadius(4f, 4f), style = Stroke(width = 0.8f))
                     drawText(layout, topLeft = boxTL + Offset(2.5f, 1.25f))
-                    return
+                    return 1
                 }
-                if (score < bestScore) {
+                if (!strictNoOverlap && score < bestScore) {
                     bestScore = score
                     bestTL = boxTL
                     bestRect = rect
                 }
             }
         }
-        if (bestTL != null && bestRect != null && (!denseMap || bestScore < 40f)) {
+        if (!strictNoOverlap && bestTL != null && bestRect != null && (!denseMap || bestScore < 40f)) {
             labelGrid.add(bestRect, heavy = false)
             drawRoundRect(pillBg, bestTL, Size(boxW, boxH), CornerRadius(4f, 4f))
             drawRoundRect(pillEdge, bestTL, Size(boxW, boxH), CornerRadius(4f, 4f), style = Stroke(width = 0.8f))
             drawText(layout, topLeft = bestTL + Offset(2.5f, 1.25f))
+            return 1
         }
+        return 0
     }
 
-    placeLabel(p1, ux, uy, minOf(baseClear1, midGuard), m1)
-    placeLabel(p2, -ux, -uy, minOf(baseClear2, midGuard), m2)
+    return placeLabel(p1, ux, uy, minOf(baseClear1, midGuard), m1) +
+        placeLabel(p2, -ux, -uy, minOf(baseClear2, midGuard), m2)
 }
 
 private fun DrawScope.drawStatusTriangle(

@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,19 +99,29 @@ fun buildMultiPingPairs(
     doc: PtDocument,
     senderIndices: List<Int>,
     receiverIndices: List<Int>,
-    bestEffort: Boolean = false
+    bestEffort: Boolean = false,
+    shouldCancel: () -> Boolean = { false }
 ): List<MultiPingPair> {
-    val pairs = mutableListOf<MultiPingPair>()
-    var id = 0
+    val specs = mutableListOf<Triple<Int, Int, Color>>()
     senderIndices.forEachIndexed { sPos, sIdx ->
         val baseColor = SenderEnvelopePalette[sPos % SenderEnvelopePalette.size]
         for (rIdx in receiverIndices) {
             if (sIdx == rIdx && senderIndices.size > 1 && receiverIndices.size > 1) continue
-            val res = com.example.packettracer.ConnectivityEstimator.estimate(doc, sIdx, rIdx, bestEffort = bestEffort)
-            pairs.add(MultiPingPair(id++, sIdx, rIdx, res, baseColor))
+            specs.add(Triple(sIdx, rIdx, baseColor))
         }
     }
-    return pairs
+    if (specs.isEmpty()) return emptyList()
+    val results = com.example.packettracer.ConnectivityEstimator.estimateBatch(
+        doc = doc,
+        pairs = specs.map { it.first to it.second },
+        bestEffort = bestEffort,
+        shouldCancel = shouldCancel
+    )
+    if (shouldCancel()) return emptyList()
+    return results.mapIndexed { id, res ->
+        val (sIdx, rIdx, color) = specs[id]
+        MultiPingPair(id, sIdx, rIdx, res, color)
+    }
 }
 
 @Composable
@@ -128,28 +140,36 @@ fun rememberMultiPingFrame(
     val burstDur = 0.62f
     val gapDur = 0.22f
 
-    fun pairRoute(pair: MultiPingPair): List<Int> {
-        val raw = pair.result.pathDeviceIndices.filter { it in doc.devices.indices }
-        return when {
-            raw.size >= 2 -> raw
-            raw.size == 1 -> raw
-            pair.sourceIdx in doc.devices.indices -> listOf(pair.sourceIdx)
-            else -> emptyList()
+    val cachedRoutes = remember(doc, pairs) {
+        pairs.map { pair ->
+            val raw = pair.result.pathDeviceIndices.filter { it in doc.devices.indices }
+            when {
+                raw.size >= 2 -> raw
+                raw.size == 1 -> raw
+                pair.sourceIdx in doc.devices.indices -> listOf(pair.sourceIdx)
+                else -> emptyList()
+            }
         }
     }
 
-    fun pairDuration(pair: MultiPingPair): Float {
-        val segs = (pairRoute(pair).size - 1).coerceAtLeast(0)
-        val ok = pair.result.verdict == ConnectivityVerdict.LIKELY_REACHABLE
-        val wait = if (segs == 0) 0.3f else 0f
-        return wait + segs * perHop + burstDur + (if (ok) segs * perHop + burstDur else 0f)
+    val cachedDurations = remember(cachedRoutes, pairs) {
+        pairs.mapIndexed { idx, pair ->
+            val segs = (cachedRoutes[idx].size - 1).coerceAtLeast(0)
+            val ok = pair.result.verdict == ConnectivityVerdict.LIKELY_REACHABLE
+            val wait = if (segs == 0) 0.3f else 0f
+            wait + segs * perHop + burstDur + (if (ok) segs * perHop + burstDur else 0f)
+        }
     }
 
-    val totalDur = remember(pairs, runStyle) {
-        if (pairs.isEmpty()) 0f
+    fun pairRoute(pair: MultiPingPair): List<Int> = cachedRoutes.getOrNull(pair.id).orEmpty()
+
+    fun pairDuration(pair: MultiPingPair): Float = cachedDurations.getOrNull(pair.id) ?: 0f
+
+    val totalDur = remember(cachedDurations, runStyle) {
+        if (cachedDurations.isEmpty()) 0f
         else when (runStyle) {
-            MultiPingRunStyle.CHAIN -> pairs.sumOf { (pairDuration(it) + gapDur).toDouble() }.toFloat()
-            MultiPingRunStyle.ALL_AT_ONCE -> pairs.maxOf { pairDuration(it) }
+            MultiPingRunStyle.CHAIN -> cachedDurations.sumOf { (it + gapDur).toDouble() }.toFloat()
+            MultiPingRunStyle.ALL_AT_ONCE -> cachedDurations.max()
         }
     }
 
@@ -159,6 +179,7 @@ fun rememberMultiPingFrame(
         var last = withFrameNanos { it }
         while (tick < totalDur) {
             val now = withFrameNanos { it }
+            if (now - last < 33_000_000L) continue
             val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.08f)
             last = now
             tick = (tick + dt * speedMultiplier).coerceAtMost(totalDur)
@@ -179,14 +200,42 @@ fun rememberMultiPingFrame(
     }
 
     val finished = tick >= totalDur - 0.001f
-    val envelopes = mutableListOf<ActiveEnvelopeDraw>()
-    val bursts = mutableListOf<ActiveBurstDraw>()
-    val activeHops = mutableSetOf<Int>()
+    val envelopes = ArrayList<ActiveEnvelopeDraw>(minOf(pairs.size, 32))
+    val bursts = ArrayList<ActiveBurstDraw>(minOf(pairs.size, 32))
+    val burstByDevice = HashMap<Int, Int>(minOf(pairs.size, 32)) // deviceIdx -> index in bursts
+    val activeHops = HashSet<Int>(minOf(pairs.size * 2, 64))
+    val envelopeEdgeCounts = HashMap<Long, Int>(32)
+    val maxEnvelopesPerFrame = 28
     var sent = 0
     var received = 0
     var lost = 0
     var unknown = 0
     var activeLabel = ""
+
+    fun outcomeSeverity(kind: PingOutcomeKind): Int = when (kind) {
+        PingOutcomeKind.LOST -> 3
+        PingOutcomeKind.UNKNOWN -> 2
+        PingOutcomeKind.RECEIVED -> 1
+    }
+
+    fun addOrUpgradeBurst(burst: ActiveBurstDraw) {
+        val existingIdx = burstByDevice[burst.deviceIdx]
+        if (existingIdx == null) {
+            burstByDevice[burst.deviceIdx] = bursts.size
+            bursts.add(burst)
+        } else if (outcomeSeverity(burst.kind) > outcomeSeverity(bursts[existingIdx].kind)) {
+            bursts[existingIdx] = burst
+        }
+    }
+
+    fun addCappedEnvelope(env: ActiveEnvelopeDraw) {
+        if (envelopes.size >= maxEnvelopesPerFrame) return
+        val dirKey = (env.fromIdx.toLong() shl 32) or (env.toIdx.toLong() and 0xFFFFFFFFL)
+        val count = envelopeEdgeCounts[dirKey] ?: 0
+        if (count >= 3) return
+        envelopeEdgeCounts[dirKey] = count + 1
+        envelopes.add(env)
+    }
 
     fun evalPair(pair: MultiPingPair, localT: Float, laneIdx: Int) {
         val route = pairRoute(pair)
@@ -201,7 +250,9 @@ fun rememberMultiPingFrame(
             else -> PingOutcomeKind.LOST
         }
         val laneOffset = if (runStyle == MultiPingRunStyle.ALL_AT_ONCE && pairs.size > 1) {
-            (laneIdx - (pairs.size - 1) / 2f) * 8f
+            val spreadCount = minOf(pairs.size, 7)
+            val slot = laneIdx % spreadCount
+            (slot - (spreadCount - 1) / 2f) * 6f
         } else 0f
 
         val src = route.first()
@@ -217,7 +268,7 @@ fun rememberMultiPingFrame(
                 PingOutcomeKind.UNKNOWN -> unknown++
             }
             if (finished) {
-                bursts.add(
+                addOrUpgradeBurst(
                     ActiveBurstDraw(
                         deviceIdx = if (ok) src else dst,
                         progress = 0.35f,
@@ -236,7 +287,7 @@ fun rememberMultiPingFrame(
         val wait = if (segs == 0) 0.3f else 0f
         if (localT < wait) {
             activeHops.add(src)
-            envelopes.add(ActiveEnvelopeDraw(src, src, 0f, false, if (ok) pair.tint else if (unk) Color(0xFFD97706) else Color(0xFFDC2626), laneOffset))
+            addCappedEnvelope(ActiveEnvelopeDraw(src, src, 0f, false, if (ok) pair.tint else if (unk) Color(0xFFD97706) else Color(0xFFDC2626), laneOffset))
             activeLabel = "$srcName > $dstName: Sending…"
             return
         }
@@ -248,14 +299,14 @@ fun rememberMultiPingFrame(
             val f = route[seg]
             val to = route[seg + 1]
             activeHops.add(if (segP > 0.7f) to else f)
-            envelopes.add(ActiveEnvelopeDraw(f, to, segP, false, if (ok) pair.tint else if (unk) Color(0xFFD97706) else Color(0xFFDC2626), laneOffset))
+            addCappedEnvelope(ActiveEnvelopeDraw(f, to, segP, false, if (ok) pair.tint else if (unk) Color(0xFFD97706) else Color(0xFFDC2626), laneOffset))
             activeLabel = "$srcName > $dstName"
             return
         }
         val t2 = t1 - fwdDur
         if (t2 < burstDur) {
             activeHops.add(dst)
-            bursts.add(
+            addOrUpgradeBurst(
                 ActiveBurstDraw(
                     deviceIdx = dst,
                     progress = (t2 / burstDur).coerceIn(0f, 1f),
@@ -282,14 +333,14 @@ fun rememberMultiPingFrame(
             val f = rev[seg]
             val to = rev[seg + 1]
             activeHops.add(if (segP > 0.7f) to else f)
-            envelopes.add(ActiveEnvelopeDraw(f, to, segP, true, Color(0xFF0E8A5F), laneOffset))
+            addCappedEnvelope(ActiveEnvelopeDraw(f, to, segP, true, Color(0xFF0E8A5F), laneOffset))
             activeLabel = "Reply: $dstName > $srcName"
             return
         }
         val t4 = t3 - fwdDur
         if (ok && t4 < burstDur) {
             activeHops.add(src)
-            bursts.add(ActiveBurstDraw(src, (t4 / burstDur).coerceIn(0f, 1f), PingOutcomeKind.RECEIVED, "Reply OK"))
+            addOrUpgradeBurst(ActiveBurstDraw(src, (t4 / burstDur).coerceIn(0f, 1f), PingOutcomeKind.RECEIVED, "Reply OK"))
             activeLabel = "$srcName got reply from $dstName!"
         }
     }
@@ -384,6 +435,8 @@ fun MultiPingControlBar(
     receiverCount: Int,
     tapTarget: MultiTapTarget,
     runStyle: MultiPingRunStyle,
+    isComputing: Boolean = false,
+    errorText: String? = null,
     onSelectTapTarget: (MultiTapTarget) -> Unit,
     onSelectRunStyle: (MultiPingRunStyle) -> Unit,
     onClearSelection: () -> Unit,
@@ -391,19 +444,19 @@ fun MultiPingControlBar(
     onExitMode: () -> Unit
 ) {
     val pairCount = senderCount * receiverCount
-    val canRun = senderCount > 0 && receiverCount > 0
+    val canRun = senderCount > 0 && receiverCount > 0 && !isComputing
 
     Surface(
         color = Color(0xFFEEF2FF),
         border = BorderStroke(1.dp, Color(0xFFC7D2FE))
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ModePill(
@@ -442,12 +495,14 @@ fun MultiPingControlBar(
             ) {
                 Text(
                     text = when {
+                        !errorText.isNullOrBlank() -> errorText
+                        isComputing -> "Computing $pairCount ping path(s)…"
                         senderCount == 0 -> "1st tap on a device picks Sender"
                         receiverCount == 0 -> "Now tap Receiver device(s)"
                         else -> "Tap more to add/remove · ${runStyle.label}"
                     },
                     fontSize = 11.sp,
-                    color = Color(0xFF3730A3),
+                    color = if (!errorText.isNullOrBlank()) Color(0xFFB91C1C) else Color(0xFF3730A3),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -468,9 +523,19 @@ fun MultiPingControlBar(
                         modifier = Modifier.heightIn(min = 48.dp).testTag("pt_multi_run_ping"),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (canRun) "Run Ping ($pairCount)" else "Run Ping", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (isComputing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Running…", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (senderCount > 0 && receiverCount > 0) "Run Ping ($pairCount)" else "Run Ping", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     IconButton(onClick = onExitMode) {
                         Icon(Icons.Rounded.Close, contentDescription = "Exit multi ping", modifier = Modifier.size(18.dp), tint = Color(0xFF475569))
@@ -576,12 +641,12 @@ fun MultiPingHud(
                 }
             }
 
-            // Scrollable per-pair result chips (tap any chip to inspect What / Why / How)
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            // Scrollable per-pair result chips (LazyRow so 50-500+ pairs never stall composition)
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                pairs.forEach { p ->
+                items(items = pairs, key = { it.id }) { p ->
                     val sName = doc.devices.getOrNull(p.sourceIdx)?.name ?: "S"
                     val rName = doc.devices.getOrNull(p.destIdx)?.name ?: "R"
                     val (bg, fg, sym) = when (p.result.verdict) {

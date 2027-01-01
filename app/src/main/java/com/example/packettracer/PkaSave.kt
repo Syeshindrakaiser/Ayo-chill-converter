@@ -12,7 +12,9 @@ object PkaSave {
         val bytes = PkaWriter.patch(source.readBytes(), before, after)
         val reloaded = PacketTracerCrypto.decodeBytes(bytes, doc.fileName, context.cacheDir)
         check(reloaded is PacketTracerDecodeResult.Success) { "Reload check failed, nothing saved" }
-        val net = PingEngine.toNet(PacketTracerParser.parse(doc.fileName, reloaded))
+        val parsedReload = PacketTracerParser.parse(doc.fileName, reloaded)
+        parsedReload.sanitizedXmlFilePath?.let { path -> runCatching { File(path).delete() } }
+        val net = PingEngine.toNet(parsedReload)
         val left = PingEngine.diagnose(net, bestEffort).size
         val ref = OutputStorage(context).writeUniqueFile(
             stem = doc.fileName.substringBeforeLast('.') + "_fixed",

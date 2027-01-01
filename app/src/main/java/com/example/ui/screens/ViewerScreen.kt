@@ -817,7 +817,10 @@ fun ViewerScreen(
     if (activePtView != null) {
         PacketTracerViewerDialog(
             doc = activePtView.doc,
-            onDismiss = { shown = null },
+            onDismiss = {
+                activePtView.doc.sanitizedXmlFilePath?.let { path -> runCatching { java.io.File(path).delete() } }
+                shown = null
+            },
             onOpenExportedFile = { uri, _ -> show(uri, allowAutoRescue = false) },
             onShareExportedFile = { uri, mime, name -> onShareUri(uri, mime, name) }
         )

@@ -603,14 +603,14 @@ object PacketTracerCrypto {
             if (mem != null) return mem.toString()
             val totalKb = totalChars / 1024
             val previewKb = previewBuf.length / 1024
-            return buildString(previewBuf.length + 180) {
+            return buildString(previewBuf.length + 220) {
                 append(previewBuf)
-                append("\n\n<!-- Preview truncated at ")
+                append("\n\n<!-- On-screen preview truncated at ")
                 append(previewKb)
-                append(" KB to keep the viewer fast and avoid running out of memory.\n")
+                append(" KB to keep the viewer responsive.\n")
                 append("     Full sanitized XML (")
                 append(totalKb)
-                append(" KB) was parsed directly for Topology, Instructions, Check, and Diagnose. -->")
+                append(" KB) is preserved — tap Copy or Save XML to save, share, or copy all parts. -->")
             }
         }
 
