@@ -86,8 +86,21 @@ object AutoFix {
                             advertised(x) != advertised(y) -> if (advertised(x)) y else x
                             else -> {
                                 fun score(a: Addr) = all.count { it != x && it != y && num(it.ip) / 256 == num(a.ip) / 256 }
-                                if (score(x) == score(y)) continue
-                                if (score(x) < score(y)) x else y
+                                // Either end repairs the link, so never give up. Routing statements anywhere decide first.
+                                fun covered(a: Addr) = cli.net.devices.sumOf { dev ->
+                                    cli.blocks(dev, "router ").sumOf { (_, body) ->
+                                        body.count { entry ->
+                                            val t = entry.trim().split(Regex("\\s+"))
+                                            t.size >= 3 && t[0] == "network" && '.' in t[2] &&
+                                                num(t[1]) == (num(a.ip) and (num(t[2]) xor 0xFFFFFFFFL))
+                                        }
+                                    }
+                                }
+                                when {
+                                    covered(x) != covered(y) -> if (covered(x) < covered(y)) x else y
+                                    score(x) < score(y) -> x
+                                    else -> y
+                                }
                             }
                         }
                         val good = if (bad == x) y else x
@@ -223,6 +236,7 @@ object AutoFix {
                     }
                 }
             }
+            completeRouting(cli, bestEffort, ::fix)
             // A host gateway is certain when exactly one router address shares its subnet
             val routerIps = cli.net.devices.filter { it.type == "Router" || it.type == "Switch" }
                 .flatMap { it.config }.map { it.trim().split(Regex("\\s+")) }
@@ -243,6 +257,77 @@ object AutoFix {
         }
         val note = if (unconfigured) listOf("Unconfigured lab: no IP addresses are set.\nWhy not fixed: Auto Fix will not invent an address plan.\nDo this: Follow the lab instructions to set IPs and routing.") else emptyList()
         return Result(cli.net, changes, note + left)
+    }
+
+    /** Fills routing gaps: missing network statements, or static routes on routers with no protocol. */
+    private fun completeRouting(cli: PtCli, bestEffort: Boolean, fix: (String, Array<out String>) -> Unit) {
+        if (PingEngine.diagnose(cli.net, bestEffort).any { it.code == "SUBNET_MISMATCH" || it.code == "DUPLICATE_IP" }) return
+        val routers = cli.net.devices.filter { it.type == "Router" }
+        if (routers.size !in 2..20) return
+        val space = Regex("\\s+")
+        val ifs = routers.associate { r ->
+            r.name to cli.blocks(r, "interface ").mapNotNull { (header, body) ->
+                val a = body.map { it.trim().split(space) }
+                    .firstOrNull { it.size >= 4 && it[0] == "ip" && it[1] == "address" && it[2].first().isDigit() }
+                if (a == null || body.any { it.trim() == "shutdown" }) null else Addr(r.name, header, a[2], a[3])
+            }
+        }
+        fun netOf(a: Addr) = num(a.ip) and num(a.mask)
+        fun classful(ip: Long) = ip and when {
+            (ip shr 24) < 128 -> 0xFF000000L
+            (ip shr 24) < 192 -> 0xFFFF0000L
+            else -> 0xFFFFFF00L
+        }
+        for (r in routers) {
+            val own = ifs[r.name].orEmpty()
+            val proto = listOf("ospf", "eigrp", "rip").firstOrNull { cli.blocks(r, "router $it").isNotEmpty() }
+            if (proto != null) {
+                val (header, body) = cli.blocks(r, "router $proto").first()
+                val entries = body.map { it.trim().split(space) }.filter { it.size >= 2 && it[0] == "network" }
+                val areas = entries.filter { it.size >= 5 }.map { it[4] }.distinct()
+                // Leave the link toward a static default route (the ISP side) out of the routing protocol
+                val exits = r.config.map { it.trim().split(space) }
+                    .filter { it.size >= 5 && it[0] == "ip" && it[1] == "route" && it[2] == "0.0.0.0" && it[4].first().isDigit() }
+                    .map { num(it[4]) }
+                for (a in own) {
+                    if (exits.any { (it and num(a.mask)) == netOf(a) }) continue
+                    val known = entries.any { t ->
+                        if (t.size >= 3 && '.' in t[2]) num(t[1]) == (num(a.ip) and (num(t[2]) xor 0xFFFFFFFFL))
+                        else num(t[1]) == classful(num(a.ip))
+                    }
+                    if (known) continue
+                    val net = dotted(netOf(a))
+                    val wild = dotted(num(a.mask) xor 0xFFFFFFFFL)
+                    when (proto) {
+                        "ospf" -> if (areas.size == 1) fix(r.name, arrayOf(header, "network $net $wild area ${areas[0]}"))
+                        "eigrp" -> fix(r.name, arrayOf(header, "network $net $wild"))
+                        else -> fix(r.name, arrayOf(header, "network ${dotted(classful(num(a.ip)))}"))
+                    }
+                }
+            } else {
+                // Breadth-first walk over routers that share a subnet; remember the first hop
+                val hop = hashMapOf(r.name to "")
+                val queue = ArrayDeque(listOf(r.name))
+                while (queue.isNotEmpty()) {
+                    val cur = queue.removeFirst()
+                    for (a in ifs[cur].orEmpty()) for ((other, list) in ifs) {
+                        if (other in hop) continue
+                        val peer = list.firstOrNull { it.mask == a.mask && netOf(it) == netOf(a) } ?: continue
+                        hop[other] = if (cur == r.name) peer.ip else hop.getValue(cur)
+                        queue.add(other)
+                    }
+                }
+                val done = own.map { netOf(it) to it.mask }.toHashSet()
+                for ((other, next) in hop) {
+                    if (other == r.name) continue
+                    for (a in ifs[other].orEmpty()) {
+                        if (!done.add(netOf(a) to a.mask)) continue
+                        val route = "ip route ${dotted(netOf(a))} ${a.mask} "
+                        if (r.config.none { it.trim().startsWith(route) }) fix(r.name, arrayOf(route + next))
+                    }
+                }
+            }
+        }
     }
 
     private fun why(code: String) = when (code) {
