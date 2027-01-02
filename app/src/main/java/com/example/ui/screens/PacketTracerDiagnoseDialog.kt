@@ -311,9 +311,9 @@ fun PacketTracerDiagnoseDialog(
                             autoFixBusy = true
                             scope.launch {
                                 val applied = withContext(Dispatchers.Default) {
-                                    // Addresses from the map come first, then the usual repairs
+                                    // Addresses from the map come first, then instruction-reading + auto-cabling + usual repairs
                                     val addressed = com.example.packettracer.AddressPlan.apply(doc, currentCli)
-                                    val repaired = AutoFix.apply(currentCli, bestEffort)
+                                    val repaired = AutoFix.apply(currentCli, bestEffort, doc = doc)
                                     repaired.copy(changes = addressed + repaired.changes)
                                 }
                                 autoFixResult = applied
@@ -564,7 +564,7 @@ fun PacketTracerDiagnoseDialog(
                                                 isUnconfiguredNetwork ->
                                                     "Ports were updated in memory, but this starter lab still has no IP addresses configured. Static IPs or DHCP must be configured manually."
                                                 pingStillFailing ->
-                                                    "No auto-fixable configuration conflicts remain, though ${pingPair?.first} > ${pingPair?.second} still stops (${fixedPingResult?.code?.ifBlank { "FAIL" }})."
+                                                    "Auto Fix repaired all fixable configuration conflicts, though ${pingPair?.first} > ${pingPair?.second} still stops (${fixedPingResult?.code?.ifBlank { "FAIL" }} — Auto Fix cannot do this fix yet)."
                                                 else ->
                                                     "No configuration problems remain on the in-memory fixed copy."
                                             },
@@ -643,12 +643,12 @@ private fun AutoFixSummaryCard(
             }
             if (pingResult != null && pingResult.ok == false) {
                 Text(
-                    "Ping ${pingPair?.first} > ${pingPair?.second} still fails: ${pingResult.what}\nWhy: ${pingResult.why}\nDo this: ${pingResult.how.substringBefore('\n')}",
+                    "Auto Fix cannot do this fix yet for ping ${pingPair?.first} > ${pingPair?.second}: ${pingResult.what}\nWhy: ${pingResult.why}\nHow to fix manually: ${pingResult.how.substringBefore('\n')}",
                     fontSize = 11.sp, color = Color(0xFF991B1B)
                 )
             }
             if (unfixed.isNotEmpty()) {
-                Text("Could not fix (${unfixed.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF991B1B))
+                Text("Auto Fix cannot fix yet (${unfixed.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF991B1B))
                 unfixed.forEach { Text(it, fontSize = 11.sp, color = Color(0xFF991B1B)) }
             }
             if (saveResult != null) {
@@ -707,7 +707,7 @@ private fun AutoFixSummaryCard(
             if (changes.isEmpty()) {
                 Text(
                     if (hasRemainingIssues) {
-                        "No unambiguous automatic CLI fixes apply to the remaining issues (manual design or IP/gateway changes needed)."
+                        "Auto Fix cannot do the remaining fix(es) yet — see the reasons above."
                     } else {
                         "No safe power-on, port, trunk, or routing changes needed."
                     },

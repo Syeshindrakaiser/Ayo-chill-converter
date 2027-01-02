@@ -1125,7 +1125,8 @@ object PacketTracerParser {
         val engineGateway = raw.engineGateway
         val engineDns = raw.engineDns
 
-        val parsedCfg = if (runCfg != null) parseIosConfig(runCfg) else null
+        val effectiveCfg = runCfg ?: startCfg
+        val parsedCfg = if (effectiveCfg != null) parseIosConfig(effectiveCfg) else null
         val baseInterfaces = buildInterfaces(category, parsedCfg, xmlPorts, linkedPortNames, engineGateway, engineDns)
         val resolvedWrMask = raw.wrLanMaskSpecific ?: raw.wrLanMask ?: "255.255.255.0"
         val resolvedWrLanIp = raw.wrLanIp ?: raw.wrDhcpStartIp?.let { inferGatewayFromDhcpStart(it, resolvedWrMask) }
@@ -1339,7 +1340,52 @@ object PacketTracerParser {
                 )
             }
         }
-        return baseDoc.copy(devices = updatedDevices)
+        val devIndexByName = updatedDevices.associate { it.name to it.index }
+        val existingLinkKeys = baseDoc.links.flatMap { l ->
+            val aName = updatedDevices.getOrNull(l.fromDeviceIndex)?.name ?: return@flatMap emptyList()
+            val bName = updatedDevices.getOrNull(l.toDeviceIndex)?.name ?: return@flatMap emptyList()
+            listOf(
+                "$aName|${l.fromPort.lowercase()}|$bName|${l.toPort.lowercase()}",
+                "$bName|${l.toPort.lowercase()}|$aName|${l.fromPort.lowercase()}"
+            )
+        }.toMutableSet()
+        val extraLinks = mutableListOf<PtLink>()
+        for (nl in cli.net.links) {
+            val k = "${nl.a}|${nl.aPort.lowercase()}|${nl.b}|${nl.bPort.lowercase()}"
+            if (k in existingLinkKeys) continue
+            val fromIdx = devIndexByName[nl.a] ?: continue
+            val toIdx = devIndexByName[nl.b] ?: continue
+            val fromCat = updatedDevices[fromIdx].category
+            val toCat = updatedDevices[toIdx].category
+            val isWireless = nl.aPort.contains("wireless", true) || nl.bPort.contains("wireless", true) ||
+                nl.aPort.contains("wifi", true) || nl.bPort.contains("wifi", true)
+            val isSerial = nl.aPort.startsWith("Serial", true) || nl.bPort.startsWith("Serial", true)
+            val cableType = when {
+                isWireless -> PtCableType.WIRELESS
+                isSerial -> PtCableType.SERIAL
+                fromCat == toCat -> PtCableType.CROSSOVER
+                (fromCat == PtDeviceCategory.ROUTER && toCat in endHostCats) ||
+                    (toCat == PtDeviceCategory.ROUTER && fromCat in endHostCats) -> PtCableType.CROSSOVER
+                else -> PtCableType.STRAIGHT_THROUGH
+            }
+            extraLinks.add(
+                PtLink(
+                    index = baseDoc.links.size + extraLinks.size,
+                    fromDeviceIndex = fromIdx,
+                    fromPort = nl.aPort,
+                    toDeviceIndex = toIdx,
+                    toPort = nl.bPort,
+                    cableType = cableType,
+                    functional = true
+                )
+            )
+            existingLinkKeys.add(k)
+            existingLinkKeys.add("${nl.b}|${nl.bPort.lowercase()}|${nl.a}|${nl.aPort.lowercase()}")
+        }
+        return baseDoc.copy(
+            devices = updatedDevices,
+            links = if (extraLinks.isEmpty()) baseDoc.links else baseDoc.links + extraLinks
+        )
     }
 
     private fun extractVlansFromConfig(lines: List<String>): List<Pair<Int, String>> {

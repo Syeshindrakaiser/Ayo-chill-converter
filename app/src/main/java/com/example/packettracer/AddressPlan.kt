@@ -12,8 +12,15 @@ object AddressPlan {
 
     fun apply(doc: PtDocument, cli: PtCli): List<String> {
         val subnetRegex = Regex("(\\d{1,3}(?:\\.\\d{1,3}){3})\\s+(255(?:\\.\\d{1,3}){3})")
+        val cidrRegex = Regex("(\\d{1,3}(?:\\.\\d{1,3}){3})/(\\d{1,2})(?!\\d)")
+        fun cidrMask(prefix: Int): Long = if (prefix <= 0) 0L else (0xFFFFFFFFL shl (32 - prefix)) and 0xFFFFFFFFL
         val subnets = doc.notes.mapNotNull { n ->
-            subnetRegex.find(n.text)?.let { Subnet(num(it.groupValues[1]), num(it.groupValues[2]), n.x, n.y, n.text) }
+            subnetRegex.find(n.text)?.let {
+                Subnet(num(it.groupValues[1]), num(it.groupValues[2]), n.x, n.y, n.text)
+            } ?: cidrRegex.find(n.text)?.let { m ->
+                val p = m.groupValues[2].toIntOrNull()
+                if (p != null && p in 8..30) Subnet(num(m.groupValues[1]), cidrMask(p), n.x, n.y, n.text) else null
+            }
         }
         val labels = doc.notes.mapNotNull { n ->
             Regex("^\\s*\\.(\\d{1,3})\\s*$").find(n.text)?.let { Label(it.groupValues[1].toLong(), n.x, n.y) }

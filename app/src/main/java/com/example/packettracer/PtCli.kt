@@ -455,14 +455,47 @@ class PtCli(val original: PtNet) {
                 val body = if (parsed.isNo) parsed.canonicalCmd.removePrefix("no ").trim() else parsed.canonicalCmd
                 if (parsed.isNo) {
                     val bodyHead = noRemovalPrefix(body)
+                    val passiveTarget = if (body.startsWith("passive-interface ", ignoreCase = true)) {
+                        body.substringAfter(" ").trim().takeIf { !it.equals("default", ignoreCase = true) }
+                            ?.let { ifName(it) ?: it.lowercase() }
+                    } else null
                     val hit = (from until to).filter {
                         val l = cfg[it].trim()
-                        (hdr != null || !cfg[it].startsWith(" ")) &&
-                            (l == body || l.startsWith("$body ") || (bodyHead != null && l.startsWith("$bodyHead ")))
+                        (hdr != null || !cfg[it].startsWith(" ")) && (
+                            l == body ||
+                                l.startsWith("$body ") ||
+                                (bodyHead != null && l.startsWith("$bodyHead ")) ||
+                                (passiveTarget != null && l.startsWith("passive-interface ", ignoreCase = true) && run {
+                                    val arg = l.substringAfter(" ").trim()
+                                    !arg.equals("default", ignoreCase = true) && (ifName(arg) ?: arg.lowercase()) == passiveTarget
+                                })
+                            )
                     }
-                    for (i in hit.reversed()) cfg.removeAt(i)
+                    val toRemove = linkedSetOf<Int>()
+                    for (idx in hit) {
+                        toRemove.add(idx)
+                        if (hdr == null) {
+                            val hTrim = cfg[idx].trim()
+                            val isBlockHeader = hTrim.startsWith("interface ") ||
+                                hTrim.startsWith("router ") ||
+                                hTrim.startsWith("vlan ") ||
+                                hTrim.startsWith("line ") ||
+                                hTrim.startsWith("ip dhcp pool ") ||
+                                hTrim.startsWith("ip access-list ") ||
+                                hTrim.startsWith("policy-map ") ||
+                                hTrim.startsWith("class-map ")
+                            if (isBlockHeader) {
+                                var j = idx + 1
+                                while (j < cfg.size && (cfg[j].startsWith(" ") || cfg[j].startsWith("\t"))) {
+                                    toRemove.add(j)
+                                    j++
+                                }
+                            }
+                        }
+                    }
+                    for (i in toRemove.sortedDescending()) cfg.removeAt(i)
                     // IOS stores these "no" forms explicitly
-                    if (hit.isEmpty() && body != "shutdown" && body != "passive-interface") {
+                    if (hit.isEmpty() && body != "shutdown" && !body.startsWith("passive-interface")) {
                         cfg.add(to, pad + parsed.canonicalCmd)
                     }
                 } else {
@@ -869,11 +902,11 @@ class PtCli(val original: PtNet) {
             return ParsedConfigAction.ApplyConfig("no $header", true, "config", null)
         }
         val virtual = listOf("Vlan", "Loopback", "Port-channel", "Tunnel").any { n.startsWith(it) }
-        val linkedRouterPort = d.type == "Router" && net.links.any {
+        val linkedPort = (d.type == "Router" || d.type == "Switch") && net.links.any {
             (it.a == d.name && ifName(it.aPort) == n) || (it.b == d.name && ifName(it.bPort) == n)
         }
         val parent = "interface ${n.substringBefore('.')}"
-        if (header !in d.config && !virtual && !linkedRouterPort && !('.' in n && parent in d.config)) {
+        if (header !in d.config && !virtual && !linkedPort && !('.' in n && parent in d.config)) {
             return ParsedConfigAction.Error("% No such physical interface \"$n\" on ${d.name}.")
         }
         return ParsedConfigAction.OpenSubMode("config-if", header)
@@ -1503,18 +1536,28 @@ class PtCli(val original: PtNet) {
             "ping" -> handlePingCmd(d, rawLine, t)
             "ipconfig" -> when {
                 t.size == 1 || (t.size == 2 && t[1].equals("/all", true)) ->
-                    "IP Address : ${d.ip ?: "Not configured"}\nSubnet Mask: ${d.mask ?: "Not configured"}\nGateway    : ${d.gw ?: "Not configured"}"
-                t.size == 2 -> "% Incomplete command. Usage: ipconfig <IP> <MASK> [GATEWAY]"
+                    "IP Address : ${d.ip ?: "Not configured"}\nSubnet Mask: ${d.mask ?: "Not configured"}\nGateway    : ${d.gw ?: "Not configured"}\nDHCP       : ${if (d.dhcp) "enabled" else "disabled"}"
+                t.size == 2 && (t[1].equals("dhcp", true) || t[1].equals("/dhcp", true)) -> {
+                    if (!writeMode) return READ_ONLY
+                    update(d.copy(dhcp = true))
+                    log.add(Entry(d.name, null, "ipconfig dhcp"))
+                    "Enabled DHCP on ${d.name}."
+                }
+                t.size == 2 -> "% Incomplete command. Usage: ipconfig <IP> <MASK> [GATEWAY] | ipconfig dhcp"
                 t.size > 4 -> caretError(rawLine, 4, "Too many arguments. Usage: ipconfig <IP> <MASK> [GATEWAY]")
                 else -> {
                     if (!writeMode) return READ_ONLY
                     if (!isValidIpv4(t[1])) return caretError(rawLine, 1, "Invalid IPv4 address \"${t[1]}\".")
                     if (!isValidSubnetMask(t[2])) return caretError(rawLine, 2, "Bad subnet mask \"${t[2]}\".")
-                    val gw = t.getOrNull(3)
-                    if (gw != null && !isValidIpv4(gw)) return caretError(rawLine, 3, "Invalid gateway IPv4 address \"$gw\".")
-                    update(d.copy(ip = t[1], mask = t[2], gw = gw ?: d.gw, dhcp = false))
+                    val rawGw = t.getOrNull(3)
+                    val clearGw = rawGw != null && (rawGw.equals("none", ignoreCase = true) || rawGw == "0.0.0.0")
+                    if (rawGw != null && !clearGw && !isValidIpv4(rawGw)) {
+                        return caretError(rawLine, 3, "Invalid gateway IPv4 address \"$rawGw\".")
+                    }
+                    val nextGw = if (clearGw) null else (rawGw ?: d.gw)
+                    update(d.copy(ip = t[1], mask = t[2], gw = nextGw, dhcp = false))
                     log.add(Entry(d.name, null, t.joinToString(" ")))
-                    "Updated ${d.name}: IP ${t[1]}, Mask ${t[2]}, Gateway ${gw ?: d.gw ?: "none"}."
+                    "Updated ${d.name}: IP ${t[1]}, Mask ${t[2]}, Gateway ${nextGw ?: "none"}."
                 }
             }
             else -> HOST_HELP
@@ -1599,6 +1642,29 @@ class PtCli(val original: PtNet) {
         }
         writeMode = mode
         if (saved == null) sessions.remove(name) else sessions[name] = saved
+    }
+
+    /** Connects two device ports in memory for Auto Fix cabling repairs. */
+    fun addLink(a: String, aPort: String, b: String, bPort: String): Boolean {
+        if (a == b) return false
+        if (net.devices.none { it.name == a } || net.devices.none { it.name == b }) return false
+        val dup = net.links.any { l ->
+            (l.a == a && l.b == b && l.aPort.equals(aPort, true) && l.bPort.equals(bPort, true)) ||
+                (l.a == b && l.b == a && l.aPort.equals(bPort, true) && l.bPort.equals(aPort, true))
+        }
+        if (dup) return false
+        val portBusy = net.links.any { l ->
+            val isWireless = aPort.contains("wireless", true) || bPort.contains("wireless", true)
+            if (isWireless) false
+            else (l.a == a && l.aPort.equals(aPort, true)) ||
+                (l.b == a && l.bPort.equals(aPort, true)) ||
+                (l.a == b && l.aPort.equals(bPort, true)) ||
+                (l.b == b && l.bPort.equals(bPort, true))
+        }
+        if (portBusy) return false
+        net = net.copy(links = net.links + PtNetLink(a, aPort, b, bPort))
+        log.add(Entry(a, null, "! cable $a $aPort <-> $b $bPort"))
+        return true
     }
 
     private sealed interface MatchResult {

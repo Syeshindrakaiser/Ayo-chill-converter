@@ -51,26 +51,33 @@ object PkaWriter {
     }
 
     private fun setConfig(block: String, tag: String, old: List<String>, new: List<String>): String {
-        val start = block.indexOf("<$tag>")
-        val end = block.indexOf("</$tag>")
-        if (start < 0 || end < 0) return block
-        val from = start + tag.length + 2
-        val raw = Regex("<LINE\\s*/>|<LINE>[\\s\\S]*?</LINE>").findAll(block.substring(from, end)).map { it.value }.toList()
-        // Longest common subsequence: unchanged lines keep their exact original bytes.
-        val t = Array(old.size + 1) { IntArray(new.size + 1) }
-        for (i in old.indices.reversed()) for (j in new.indices.reversed()) {
-            t[i][j] = if (old[i] == new[j]) t[i + 1][j + 1] + 1 else maxOf(t[i + 1][j], t[i][j + 1])
-        }
+        val openTag = "<$tag>"
+        val closeTag = "</$tag>"
+        val selfCloseMatch = Regex("<$tag\\s*/>").find(block)
         val out = StringBuilder()
-        var i = 0
-        var j = 0
-        while (j < new.size) {
-            if (i < old.size && old[i] == new[j]) {
-                out.append(raw.getOrNull(i) ?: "<LINE>${esc(new[j])}</LINE>").append('\n'); i++; j++
-            } else if (i < old.size && t[i + 1][j] >= t[i][j + 1]) i++
-            else { out.append("<LINE>${esc(new[j])}</LINE>\n"); j++ }
+        val startIdx = block.indexOf(openTag)
+        val endIdx = if (startIdx >= 0) block.indexOf(closeTag, startIdx) else -1
+        if (startIdx >= 0 && endIdx >= 0) {
+            val from = startIdx + openTag.length
+            val raw = Regex("<LINE\\s*/>|<LINE>[\\s\\S]*?</LINE>").findAll(block.substring(from, endIdx)).map { it.value }.toList()
+            val t = Array(old.size + 1) { IntArray(new.size + 1) }
+            for (i in old.indices.reversed()) for (j in new.indices.reversed()) {
+                t[i][j] = if (old[i] == new[j]) t[i + 1][j + 1] + 1 else maxOf(t[i + 1][j], t[i][j + 1])
+            }
+            var i = 0
+            var j = 0
+            while (j < new.size) {
+                if (i < old.size && old[i] == new[j]) {
+                    out.append(raw.getOrNull(i) ?: "<LINE>${esc(new[j])}</LINE>").append('\n'); i++; j++
+                } else if (i < old.size && t[i + 1][j] >= t[i][j + 1]) i++
+                else { out.append("<LINE>${esc(new[j])}</LINE>\n"); j++ }
+            }
+            return block.substring(0, from) + "\n" + out + block.substring(endIdx)
+        } else if (selfCloseMatch != null) {
+            for (line in new) out.append("<LINE>${esc(line)}</LINE>\n")
+            return block.replaceRange(selfCloseMatch.range, "$openTag\n$out$closeTag")
         }
-        return block.substring(0, from) + "\n" + out + block.substring(end)
+        return block
     }
 
     private fun syncChangedInterfaceIps(block: String, oldCfg: List<String>, newCfg: List<String>): String {
@@ -124,6 +131,12 @@ object PkaWriter {
         val targetMatch = (if (oldIpEsc != null) {
             portMatches.firstOrNull { Regex("<IP>$oldIpEsc</IP>").containsMatchIn(it.value) }
         } else null)
+            ?: (if (old.dhcp) {
+                portMatches.firstOrNull {
+                    Regex("<PORT_DHCP_ENABLE>\\s*true\\s*</PORT_DHCP_ENABLE>", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(it.value)
+                }
+            } else null)
             ?: portMatches.firstOrNull { m ->
                 val t = Regex("<TYPE[^>]*>([^<]*)</TYPE>").find(m.value)?.groupValues?.getOrNull(1).orEmpty().lowercase()
                 t.isNotEmpty() && !t.contains("bluetooth") && !t.contains("usb") &&
@@ -230,8 +243,12 @@ object PkaWriter {
                 block = setConfig(block, "RUNNINGCONFIG", old.config, new.config)
                 // Same as "write memory": startup takes the exact running-config bytes
                 val running = Regex("<RUNNINGCONFIG>([\\s\\S]*?)</RUNNINGCONFIG>").find(block)?.groupValues?.get(1)
-                val startup = Regex("<STARTUPCONFIG>([\\s\\S]*?)</STARTUPCONFIG>").find(block)?.groups?.get(1)
-                if (running != null && startup != null) block = block.replaceRange(startup.range, running)
+                if (running != null) {
+                    val startup = Regex("<STARTUPCONFIG>([\\s\\S]*?)</STARTUPCONFIG>").find(block)?.groups?.get(1)
+                    val startupSelf = Regex("<STARTUPCONFIG\\s*/>").find(block)
+                    if (startup != null) block = block.replaceRange(startup.range, running)
+                    else if (startupSelf != null) block = block.replaceRange(startupSelf.range, "<STARTUPCONFIG>$running</STARTUPCONFIG>")
+                }
                 block = syncChangedInterfaceIps(block, old.config, new.config)
                 if (old.isWirelessRouter) {
                     block = patchWirelessRouterLan(block, old.config, new.config)
@@ -243,6 +260,77 @@ object PkaWriter {
             }
             xml = xml.substring(0, a) + block + xml.substring(b)
         }
+        xml = patchAddedLinks(xml, before, after)
         return encrypt(xml.toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private fun patchAddedLinks(xml: String, before: PtNet, after: PtNet): String {
+        val beforeKeys = before.links.flatMap { l ->
+            listOf(
+                "${l.a}|${l.aPort.lowercase()}|${l.b}|${l.bPort.lowercase()}",
+                "${l.b}|${l.bPort.lowercase()}|${l.a}|${l.aPort.lowercase()}"
+            )
+        }.toSet()
+        val added = after.links.filter { l ->
+            "${l.a}|${l.aPort.lowercase()}|${l.b}|${l.bPort.lowercase()}" !in beforeKeys
+        }
+        if (added.isEmpty()) return xml
+
+        val netStart = xml.indexOf("<PACKETTRACER5>")
+        val netEnd = xml.indexOf("</PACKETTRACER5>", netStart)
+        if (netStart < 0 || netEnd <= netStart) return xml
+
+        // Map each device name to its SAVE_REF_ID (preferred) or MEM_ADDR
+        val refByName = mutableMapOf<String, String>()
+        var a = xml.indexOf("<DEVICE>", netStart)
+        while (a in 0 until netEnd) {
+            val b = xml.indexOf("</DEVICE>", a)
+            if (b < 0 || b > netEnd) break
+            val block = xml.substring(a, b)
+            val name = Regex("<NAME[^>]*>([^<]+)</NAME>").find(block)?.groupValues?.getOrNull(1)
+            val saveRef = Regex("<SAVE_REF_ID>([^<]+)</SAVE_REF_ID>").find(block)?.groupValues?.getOrNull(1)
+                ?: Regex("<MEM_ADDR>([^<]+)</MEM_ADDR>").find(block)?.groupValues?.getOrNull(1)
+            if (name != null && saveRef != null) refByName[name] = saveRef
+            a = xml.indexOf("<DEVICE>", b)
+        }
+
+        val typeByName = after.devices.associate { it.name to it.type }
+        val newLinksXml = buildString {
+            for (l in added) {
+                if (l.aPort.contains("wireless", true) || l.bPort.contains("wireless", true)) continue
+                val fromRef = refByName[esc(l.a)] ?: continue
+                val toRef = refByName[esc(l.b)] ?: continue
+                val isSerial = l.aPort.startsWith("Serial", true) || l.bPort.startsWith("Serial", true)
+                val linkType = if (isSerial) "eSerial" else "eCopper"
+                val cableType = when {
+                    isSerial -> null
+                    typeByName[l.a] == typeByName[l.b] -> "eCrossOver"
+                    (typeByName[l.a] == "Router" && typeByName[l.b] in setOf("Pc", "Server")) ||
+                        (typeByName[l.b] == "Router" && typeByName[l.a] in setOf("Pc", "Server")) -> "eCrossOver"
+                    else -> "eStraightThrough"
+                }
+                append("<LINK>\n")
+                append(" <TYPE>$linkType</TYPE>\n")
+                append(" <CABLE>\n")
+                append("  <FROM>${esc(fromRef)}</FROM>\n")
+                append("  <PORT>${esc(l.aPort)}</PORT>\n")
+                append("  <TO>${esc(toRef)}</TO>\n")
+                append("  <PORT>${esc(l.bPort)}</PORT>\n")
+                if (cableType != null) append("  <TYPE>$cableType</TYPE>\n")
+                append(" </CABLE>\n")
+                append("</LINK>\n")
+            }
+        }
+        if (newLinksXml.isEmpty()) return xml
+
+        val linksClose = xml.indexOf("</LINKS>", netStart)
+        if (linksClose in 0 until netEnd) {
+            return xml.substring(0, linksClose) + newLinksXml + xml.substring(linksClose)
+        }
+        val linksSelf = Regex("<LINKS\\s*/>").find(xml, netStart)
+        if (linksSelf != null && linksSelf.range.last < netEnd) {
+            return xml.replaceRange(linksSelf.range, "<LINKS>\n$newLinksXml</LINKS>")
+        }
+        return xml
     }
 }

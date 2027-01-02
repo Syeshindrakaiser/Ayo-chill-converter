@@ -96,7 +96,7 @@ object PingEngine {
     private val NAT_STATIC_RE = Regex("^ip nat inside source static ([\\d.]+) ([\\d.]+)")
     private val NAT_DYN_RE = Regex("^ip nat inside source list (\\S+) (interface|pool) (\\S+)")
     private val NAT_POOL_RE = Regex("^ip nat pool (\\S+) ([\\d.]+)")
-    private val IP_ADDR_RE = Regex("^ip address ([\\d.]+) ([\\d.]+)$")
+    private val IP_ADDR_RE = Regex("^ip\\s+address\\s+([\\d.]+)\\s+([\\d.]+)$")
     private val SW_MODE_RE = Regex("^switchport mode (access|trunk)")
     private val SW_ACCESS_RE = Regex("^switchport access vlan (\\d+)")
     private val SW_VOICE_RE = Regex("^switchport voice vlan (\\d+)")
@@ -230,7 +230,7 @@ object PingEngine {
                         (!it.isSvi && !it.name.equals("LAN", ignoreCase = true) && it != primary)
                 }
             } else null
-            val cfgLines = d.runningConfig
+            val cfgLines = (d.runningConfig?.takeIf { it.isNotBlank() } ?: d.startupConfig?.takeIf { it.isNotBlank() })
                 ?.split('\n')
                 ?.map { it.trimEnd('\r') }
                 ?.takeIf { it.isNotEmpty() }
@@ -751,6 +751,7 @@ object PingEngine {
                             c.mask = m!!.groupValues[2]
                         }
                         l == "shutdown" -> c.down = true
+                        l.equals("no switchport", ignoreCase = true) -> c.mode = "routed"
                         SW_MODE_RE.find(l).also { m = it } != null -> c.mode = m!!.groupValues[1]
                         SW_ACCESS_RE.find(l).also { m = it } != null -> c.access = m!!.groupValues[1].toIntOrNull() ?: 1
                         SW_VOICE_RE.find(l).also { m = it } != null -> c.voice = m!!.groupValues[1].toIntOrNull() ?: 1
@@ -1118,7 +1119,7 @@ object PingEngine {
                     if (inP.down) continue
                     val wrLanSwitch = d.isWirelessRouter && !isWrWanPort(theirs, d)
                     val dIsSwitchLike = d.type == "Switch" || d.passThroughL2 || wrLanSwitch ||
-                        (d.type == "Router" && d.ifs.any { isSvi(it.name) })
+                        (d.type == "Router" && !d.isWirelessRouter && d.ifs.any { isSvi(it.name) })
                     if (d.type == "Router" && !wrLanSwitch) {
                         if (other != name) {
                             val ifc = d.ifs.firstOrNull { i ->
@@ -1187,8 +1188,8 @@ object PingEngine {
                         continue
                     }
                     // If a router-promoted multilayer switch receives on a routed physical port (`no switchport` with IP), match directly.
-                    if (d.type == "Router" && !inP.ip.isNullOrBlank() && t == null && inP.mode == null) {
-                        if (other != name) out.add(SegHit(d, inP))
+                    if (d.type == "Router" && t == null && (inP.mode == "routed" || (!inP.ip.isNullOrBlank() && inP.mode == null))) {
+                        if (other != name && !inP.ip.isNullOrBlank()) out.add(SegHit(d, inP))
                         continue
                     }
                     val srcDev = dev[n] ?: continue
@@ -1233,7 +1234,7 @@ object PingEngine {
                         val sharedWirelessPort = norm(sp) == norm(theirs) && (d.isAccessPoint || isWirelessPortName(sp))
                         if (norm(sp) == norm(theirs) && !sharedWirelessPort) continue
                         val o = iface(d, sp) ?: ParsedIf(name = sp)
-                        if (o.down) continue
+                        if (o.down || o.mode == "routed" || !o.ip.isNullOrBlank()) continue
                         val farDev = dev[nb]
                         val far = iface(farDev, nbPort)
                         val oTrunk = o.mode == "trunk" ||
@@ -1280,7 +1281,7 @@ object PingEngine {
                 val seenHits = mutableSetOf<String>()
                 for ((sp, _, _) in links(d.name)) {
                     val o = iface(d, sp) ?: ParsedIf(name = sp)
-                    if (o.down || !o.ip.isNullOrBlank()) continue
+                    if (o.down || o.mode == "routed" || !o.ip.isNullOrBlank()) continue
                     val tag: Int? = if (o.mode == "trunk") {
                         if (!allows(o, vlanId)) continue
                         if (vlanId == o.native) null else vlanId
@@ -2588,6 +2589,14 @@ object PingEngine {
                 if (!n.on(d)) add("POWER_OFF", d.name, "Device is off", "Turn it on.")
                 val isEndHost = (d.type == "Pc" || d.type == "Server") &&
                     !d.isPassiveWiring && !d.isIpPhone && !d.isAccessPoint && !d.isWlc
+                if (n.on(d) && isEndHost && d.name !in connectedDevNames) {
+                    add(
+                        "NO_CABLE",
+                        d.name,
+                        "${d.name} is not connected to any network device",
+                        "Connect ${d.name} to a switch, wireless router, or access point port."
+                    )
+                }
                 if (networkHasAddressing && n.on(d) && isEndHost && d.name in connectedDevNames) {
                     if (!d.isDhcpClient && !isIP(d.ip) && !d.hasIpv6) {
                         add(
@@ -2660,7 +2669,9 @@ object PingEngine {
                     for ((d, ifc) in n.seg(r, i)) {
                         if (d.type != "Router" || r.name > d.name) continue
                         val pair = "${r.name} ${i.name} and ${d.name} ${ifc.name}"
-                        if (!same(i.ip, ifc.ip, i.mask)) {
+                        if (!same(i.ip, ifc.ip, i.mask) || !same(i.ip, ifc.ip, ifc.mask) ||
+                            (isIP(i.mask) && isIP(ifc.mask) && i.mask != ifc.mask)
+                        ) {
                             add("SUBNET_MISMATCH", r.name, "$pair are in different subnets", "Put both ends in one subnet.")
                             continue
                         }
@@ -2798,11 +2809,11 @@ object PingEngine {
                         normIfName(n.phys(it.name)) == normIfName(rtrPort) && !it.down && it.tag != null
                     }
                     if (subIfs.isNotEmpty()) {
-                        if (swIf.mode == "access") {
+                        if (swIf.mode == "access" || (swIf.mode == null && subIfs.any { !it.isNative })) {
                             add(
                                 "TRUNK_MISMATCH",
                                 sw.name,
-                                "${sw.name} ${swIf.name} is in access mode toward router ${rtr.name} subinterfaces",
+                                "${sw.name} ${swIf.name} is ${if (swIf.mode == "access") "in access mode" else "not configured as trunk"} toward router ${rtr.name} subinterfaces",
                                 "Configure \"switchport mode trunk\" on ${sw.name} ${swIf.name}.",
                                 "interface ${swIf.name}"
                             )
@@ -2863,47 +2874,150 @@ object PingEngine {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<DiagKey, Pair<List<DiagnoseIssue>, Int>>?): Boolean = size > 4
     }
 
+    /** Returns the WLC device name if [hostName] is a wireless client blocked by an unconfigured WLC (no WLANs). */
+    fun emptyWlcBlocker(net: PtNet, hostName: String): String? = try {
+        val base = BuiltNet(net, bestEffort = true)
+        val parsed = base.dev[hostName] ?: return null
+        base.isBlockedByEmptyWlc(parsed)?.name
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Returns distinct `(gatewayIp, mask)` options reachable on [hostName]'s L2 broadcast domain (including via WLC). */
+    fun segmentGatewayOptions(net: PtNet, hostName: String): List<Pair<String, String>> = try {
+        val base = BuiltNet(net, bestEffort = true)
+        val parsed = base.dev[hostName] ?: return emptyList()
+        if (parsed.isPassiveWiring || parsed.isIpPhone || parsed.isAccessPoint || parsed.isWlc) return emptyList()
+        val wlcInfo = base.clientWlcInfo(parsed)
+        val wlcVlan = wlcInfo?.second?.vlanId?.takeIf { it > 0 }
+        val segHits = if (wlcVlan != null && wlcInfo != null) {
+            val direct = base.segment(parsed.name, null, null)
+            val viaWlc = base.segment(wlcInfo.first.name, null, wlcVlan)
+            (viaWlc + direct).distinctBy { it.d.name to it.ifc.name }
+        } else {
+            base.segment(parsed.name, null, null)
+        }
+        segHits.filter {
+            (it.d.type == "Router" || (it.d.type == "Switch" && it.d.hasIpRouting)) &&
+                isIP(it.ifc.ip) && isIP(it.ifc.mask)
+        }.map { hit ->
+            val vip = hit.ifc.virtualIps.firstOrNull { isIP(it) }
+            (vip ?: hit.ifc.ip!!) to hit.ifc.mask!!
+        }.distinct()
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
     /**
      * Deterministically suggests `(ip, mask, gateway)` for an unaddressed or APIPA end-host when its
-     * L2 broadcast domain reaches a single unambiguous router/L3-switch gateway subnet.
+     * L2 broadcast domain (including behind a WLC/LWAP) reaches an unambiguous router/L3-switch gateway
+     * or addressed sibling-host subnet. `gateway` may be empty (`""`) on isolated L2 segments.
      */
     fun suggestHostIpConfig(net: PtNet, hostName: String): Triple<String, String, String>? = try {
         val base = BuiltNet(net, bestEffort = true)
         val parsed = base.dev[hostName] ?: return null
         if (parsed.isPassiveWiring || parsed.isIpPhone || parsed.isAccessPoint || parsed.isWlc) return null
-        val segHits = base.segment(hostName, null, null)
+        if (base.isBlockedByEmptyWlc(parsed) != null) return null
+
+        val wlcInfo = base.clientWlcInfo(parsed)
+        val wlcVlan = wlcInfo?.second?.vlanId?.takeIf { it > 0 }
+        val segHits = if (wlcVlan != null && wlcInfo != null) {
+            val direct = base.segment(parsed.name, null, null)
+            val viaWlc = base.segment(wlcInfo.first.name, null, wlcVlan)
+            (viaWlc + direct).distinctBy { it.d.name to it.ifc.name }
+        } else {
+            base.segment(parsed.name, null, null)
+        }
+
         val l3Hits = segHits.filter {
             (it.d.type == "Router" || (it.d.type == "Switch" && it.d.hasIpRouting)) &&
                 isIP(it.ifc.ip) && isIP(it.ifc.mask)
         }
-        if (l3Hits.isEmpty()) return null
-        val subnets = l3Hits.map {
-            (num(it.ifc.ip!!) and num(it.ifc.mask!!)) to num(it.ifc.mask!!)
-        }.distinct()
-        if (subnets.size != 1) return null
-        val gwHit = l3Hits.firstOrNull { isIP(parsed.gw) && it.ifc.matchesIp(parsed.gw) } ?: l3Hits.first()
-        val gwIp = gwHit.ifc.virtualIps.firstOrNull() ?: gwHit.ifc.ip!!
-        val mask = gwHit.ifc.mask!!
-        val maskNum = num(mask)
-        val netNum = num(gwIp) and maskNum
-        val bcastNum = netNum or (maskNum.inv() and 0xFFFF_FFFFL)
+
+        var netNum: Long? = null
+        var mask: String? = null
+        var gwIp = ""
+
+        if (l3Hits.isNotEmpty()) {
+            val subnets = l3Hits.map {
+                (num(it.ifc.ip!!) and num(it.ifc.mask!!)) to num(it.ifc.mask!!)
+            }.distinct()
+            if (subnets.size != 1) return null
+            val gwHit = l3Hits.firstOrNull { isIP(parsed.gw) && it.ifc.matchesIp(parsed.gw) } ?: l3Hits.first()
+            mask = gwHit.ifc.mask!!
+            val maskNum = num(mask)
+            val hitIp = gwHit.ifc.ip!!
+            netNum = num(hitIp) and maskNum
+            val matchingPool = base.dev.values.flatMap { it.dhcpPools }.firstOrNull { pool ->
+                isIP(pool.network) && isIP(pool.mask) &&
+                    num(pool.mask!!) == maskNum &&
+                    (num(pool.network!!) and maskNum) == netNum &&
+                    isIP(pool.defaultRouter) &&
+                    (num(pool.defaultRouter!!) and maskNum) == netNum
+            }
+            val vip = gwHit.ifc.virtualIps.firstOrNull { isIP(it) && it == parsed.gw }
+                ?: gwHit.ifc.virtualIps.firstOrNull { isIP(it) }
+            gwIp = matchingPool?.defaultRouter ?: vip ?: hitIp
+        } else {
+            // Fallback for pure L2 segments: infer subnet from addressed sibling hosts on the same segment/VLAN
+            val siblingHosts = segHits.filter {
+                (it.d.type == "Pc" || it.d.type == "Server") &&
+                    isIP(it.ifc.ip) && !it.ifc.ip!!.startsWith("169.254.") && isIP(it.ifc.mask)
+            }
+            if (siblingHosts.isNotEmpty()) {
+                val subnets = siblingHosts.map {
+                    (num(it.ifc.ip!!) and num(it.ifc.mask!!)) to num(it.ifc.mask!!)
+                }.distinct()
+                if (subnets.size != 1) return null
+                netNum = subnets[0].first
+                mask = siblingHosts[0].ifc.mask!!
+                val maskNum = num(mask)
+                val sibGw = siblingHosts.mapNotNull { it.d.gw?.takeIf { g -> isIP(g) && (num(g) and maskNum) == netNum } }.distinct()
+                gwIp = if (sibGw.size == 1) sibGw[0] else ""
+            } else {
+                // Fallback if a switch has a management SVI on this VLAN without ip routing enabled
+                val sviHits = segHits.filter {
+                    it.d.type == "Switch" && base.isSvi(it.ifc.name) && isIP(it.ifc.ip) && isIP(it.ifc.mask)
+                }
+                val subnets = sviHits.map {
+                    (num(it.ifc.ip!!) and num(it.ifc.mask!!)) to num(it.ifc.mask!!)
+                }.distinct()
+                if (subnets.size != 1) return null
+                netNum = subnets[0].first
+                mask = sviHits[0].ifc.mask!!
+                gwIp = ""
+            }
+        }
+
+        val resolvedNet = netNum ?: return null
+        val resolvedMask = mask ?: return null
+        val maskNum = num(resolvedMask)
+        val bcastNum = resolvedNet or (maskNum.inv() and 0xFFFF_FFFFL)
         val usedIps = mutableSetOf<String>()
         for (d in base.dev.values) {
-            if (isIP(d.ip)) usedIps.add(d.ip!!)
+            if (isIP(d.ip) && !d.ip!!.startsWith("169.254.")) usedIps.add(d.ip!!)
             if (isIP(d.gw)) usedIps.add(d.gw!!)
             for (ifc in d.ifs) {
                 if (isIP(ifc.ip)) usedIps.add(ifc.ip!!)
                 usedIps.addAll(ifc.virtualIps)
             }
         }
-        var cur = netNum + 2L
+        val excluded = base.dev.values.flatMap { it.dhcpExcluded }
+        fun isFree(addr: Long): Boolean {
+            if (addr <= resolvedNet || addr >= bcastNum) return false
+            val s = str(addr)
+            if (s == gwIp || s in usedIps) return false
+            if (excluded.any { (a, b) -> addr in a..b }) return false
+            return true
+        }
+        var cur = resolvedNet + 2L
         var guard = 0
         while (cur < bcastNum && guard++ < 2048) {
-            val candidate = str(cur)
-            if (candidate != gwIp && candidate !in usedIps) {
-                return Triple(candidate, mask, gwIp)
-            }
+            if (isFree(cur)) return Triple(str(cur), resolvedMask, gwIp)
             cur++
+        }
+        if (isFree(resolvedNet + 1L)) {
+            return Triple(str(resolvedNet + 1L), resolvedMask, gwIp)
         }
         null
     } catch (_: Throwable) {
