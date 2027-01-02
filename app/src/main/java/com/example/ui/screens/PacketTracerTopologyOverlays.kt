@@ -207,7 +207,16 @@ internal fun computeDisplayLinks(
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
             if (cur.linkIndices.size > 6) continue
-            for (nextLink in adj[cur.node].orEmpty()) {
+            // A jack or panel port only passes through to the port with the same number
+            val via = doc.links.first { it.index == cur.linkIndices.last() }
+            val entryPort = if (via.toDeviceIndex == cur.node) via.toPort else via.fromPort
+            fun portNo(p: String) = p.takeLastWhile { it.isDigit() }
+            val others = adj[cur.node].orEmpty().filter { it.index != via.index }
+            val paired = others.filter {
+                val p = if (it.fromDeviceIndex == cur.node) it.fromPort else it.toPort
+                portNo(p).isNotEmpty() && portNo(p) == portNo(entryPort)
+            }
+            for (nextLink in paired.ifEmpty { if (others.size == 1) others else emptyList() }) {
                 val neighbor = if (nextLink.fromDeviceIndex == cur.node) nextLink.toDeviceIndex else nextLink.fromDeviceIndex
                 val neighborPort = if (nextLink.fromDeviceIndex == cur.node) nextLink.toPort else nextLink.fromPort
                 if (neighbor == visibleStart) continue

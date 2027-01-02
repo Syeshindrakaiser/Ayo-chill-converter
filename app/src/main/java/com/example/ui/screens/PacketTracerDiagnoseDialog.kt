@@ -518,6 +518,7 @@ fun PacketTracerDiagnoseDialog(
                         autoFixResult?.let { fixed ->
                             item(key = "auto_fix_summary") {
                                 AutoFixSummaryCard(
+                                    unfixed = fixed.unfixed,
                                     changes = fixed.changes,
                                     fileExtension = if (doc.isActivity) ".pka" else ".pkt",
                                     hasRemainingIssues = issues.isNotEmpty(),
@@ -598,6 +599,7 @@ fun PacketTracerDiagnoseDialog(
 @Composable
 private fun AutoFixSummaryCard(
     changes: List<String>,
+    unfixed: List<String>,
     fileExtension: String,
     hasRemainingIssues: Boolean,
     pingPair: Pair<String, String>?,
@@ -638,6 +640,16 @@ private fun AutoFixSummaryCard(
                     source = if (saveResult?.success == true) "SAVED" else "MEM",
                     text = if (saveResult?.success == true) "FILE WRITTEN" else "IN-MEMORY"
                 )
+            }
+            if (pingResult != null && pingResult.ok == false) {
+                Text(
+                    "Ping ${pingPair?.first} > ${pingPair?.second} still fails: ${pingResult.what}\nWhy: ${pingResult.why}\nDo this: ${pingResult.how.substringBefore('\n')}",
+                    fontSize = 11.sp, color = Color(0xFF991B1B)
+                )
+            }
+            if (unfixed.isNotEmpty()) {
+                Text("Could not fix (${unfixed.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF991B1B))
+                unfixed.forEach { Text(it, fontSize = 11.sp, color = Color(0xFF991B1B)) }
             }
             if (saveResult != null) {
                 val savedOk = saveResult.success

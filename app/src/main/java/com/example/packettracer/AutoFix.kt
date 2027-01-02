@@ -3,7 +3,7 @@ package com.example.packettracer
 /** Fix, reload, re-check, repeat. Only repairs that follow from the network itself; no guessing. */
 object AutoFix {
     private data class Addr(val dev: String, val header: String, val ip: String, val mask: String)
-    data class Result(val net: PtNet, val changes: List<String>)
+    data class Result(val net: PtNet, val changes: List<String>, val unfixed: List<String> = emptyList())
 
     private fun num(ip: String) = ip.split('.').fold(0L) { a, p -> a * 256 + (p.toLongOrNull() ?: 0) }
     private fun dotted(n: Long) = listOf(24, 16, 8, 0).joinToString(".") { ((n shr it) and 255).toString() }
@@ -84,11 +84,17 @@ object AutoFix {
                         val bad = when {
                             overlaps(x) != overlaps(y) -> if (overlaps(x)) x else y
                             advertised(x) != advertised(y) -> if (advertised(x)) y else x
-                            else -> continue
+                            else -> {
+                                fun score(a: Addr) = all.count { it != x && it != y && num(it.ip) / 256 == num(a.ip) / 256 }
+                                if (score(x) == score(y)) continue
+                                if (score(x) < score(y)) x else y
+                            }
                         }
                         val good = if (bad == x) y else x
                         val free = findFreeIpInSubnet(good.ip, good.mask, collectUsedIps(cli.net)) ?: continue
+                        val count = changes.size
                         fix(bad.dev, bad.header, "ip address $free ${good.mask}")
+                        if (changes.size > count) changes[count] = changes[count] + " (please check this address)"
                         continue
                     }
                     "DUPLICATE_IP" -> {
@@ -229,7 +235,22 @@ object AutoFix {
             }
             if (cli.net == start) break
         }
-        return Result(cli.net, changes)
+        val left = PingEngine.diagnose(cli.net, bestEffort).map {
+            "${it.device}: ${it.what}\nWhy not fixed: ${why(it.code)}\nDo this: ${it.how.substringBefore('\n')}"
+        }
+        val unconfigured = cli.net.devices.none { d ->
+            !d.ip.isNullOrBlank() || d.config.any { it.trim().startsWith("ip address ") }
+        }
+        val note = if (unconfigured) listOf("Unconfigured lab: no IP addresses are set.\nWhy not fixed: Auto Fix will not invent an address plan.\nDo this: Follow the lab instructions to set IPs and routing.") else emptyList()
+        return Result(cli.net, changes, note + left)
+    }
+
+    private fun why(code: String) = when (code) {
+        "NO_IP" -> "No safe address found. The DHCP server, relay or address plan is missing or not simulated."
+        "SUBNET_MISMATCH" -> "Cannot tell which end has the wrong address."
+        "DUPLICATE_IP" -> "No free address found, or this address cannot be changed by command here."
+        "GATEWAY_UNKNOWN" -> "Cannot tell which device should own the gateway address."
+        else -> "No safe automatic command for this problem."
     }
 
     private fun repairGatewayUnknown(
