@@ -158,3 +158,9 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+// Robolectric downloads its Android jars itself, so point it at the mirror too
+tasks.withType<Test>().configureEach {
+  systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+  systemProperty("robolectric.dependency.repo.id", "central-mirror")
+}
