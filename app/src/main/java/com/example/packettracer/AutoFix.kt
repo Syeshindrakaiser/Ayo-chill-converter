@@ -2,6 +2,7 @@ package com.example.packettracer
 
 /** Fix, reload, re-check, repeat. Only repairs that follow from the network itself; no guessing. */
 object AutoFix {
+    private data class Addr(val dev: String, val header: String, val ip: String, val mask: String)
     data class Result(val net: PtNet, val changes: List<String>)
 
     private fun num(ip: String) = ip.split('.').fold(0L) { a, p -> a * 256 + (p.toLongOrNull() ?: 0) }
@@ -34,6 +35,16 @@ object AutoFix {
         for (pass in 1..8) {
             val start = cli.net
             for (d in start.devices) if (!d.power) fix(d.name, "power on")
+            // A default route known to one router is shared with its routing neighbors
+            fun hasDefault(dev: PtNetDevice) = dev.config.any { it.startsWith("ip route 0.0.0.0 0.0.0.0 ") }
+            for (d in cli.net.devices.filter { hasDefault(it) }) {
+                for (p in listOf("ospf", "eigrp", "rip")) {
+                    val (header, body) = cli.blocks(d, "router $p").firstOrNull() ?: continue
+                    val line = if (p == "eigrp") "redistribute static" else "default-information originate"
+                    if (body.any { it.startsWith(line) }) continue
+                    if (cli.net.devices.any { !hasDefault(it) && cli.blocks(it, "router $p").isNotEmpty() }) fix(d.name, header, line)
+                }
+            }
             // Cabled ports and addressed interfaces must be up
             for (d in cli.net.devices.filter { it.type == "Router" || it.type == "Switch" }) {
                 val ports = start.links.flatMap { listOf(it.a to it.aPort, it.b to it.bPort) }
@@ -46,6 +57,40 @@ object AutoFix {
             for (issue in PingEngine.diagnose(cli.net, bestEffort)) {
                 val d = cli.net.devices.firstOrNull { it.name == issue.device } ?: continue
                 when (issue.code) {
+                    "SUBNET_MISMATCH" -> {
+                        // Re-address only the end that is clearly wrong; if both look plausible, leave it
+                        val m = Regex("^(.+?) (\\S+) and (.+?) (\\S+) are in different").find(issue.what)?.groupValues ?: continue
+                        val all = cli.net.devices.flatMap { dev ->
+                            cli.blocks(dev, "interface ").mapNotNull { (header, body) ->
+                                val a = body.firstOrNull { it.startsWith("ip address ") }?.split(Regex("\\s+"))
+                                if (a != null && a.size >= 4 && a[2].first().isDigit()) Addr(dev.name, header, a[2], a[3]) else null
+                            }
+                        }
+                        fun end(name: String, port: String) =
+                            all.firstOrNull { it.dev == name && normIf(it.header.removePrefix("interface ")) == normIf(port) }
+                        val x = end(m[1], m[2]) ?: continue
+                        val y = end(m[3], m[4]) ?: continue
+                        fun overlaps(a: Addr) =
+                            all.any { it != x && it != y && (num(it.ip) and num(a.mask)) == (num(a.ip) and num(a.mask)) }
+                        fun advertised(a: Addr) = cli.net.devices.filter { it.name == a.dev }.any { dev ->
+                            cli.blocks(dev, "router ").any { (_, body) ->
+                                body.any { entry ->
+                                    val t = entry.split(Regex("\\s+"))
+                                    t.size >= 3 && t[0] == "network" && '.' in t[2] &&
+                                        (num(t[2]) xor 0xFFFFFFFFL).let { keep -> (num(a.ip) and keep) == (num(t[1]) and keep) }
+                                }
+                            }
+                        }
+                        val bad = when {
+                            overlaps(x) != overlaps(y) -> if (overlaps(x)) x else y
+                            advertised(x) != advertised(y) -> if (advertised(x)) y else x
+                            else -> continue
+                        }
+                        val good = if (bad == x) y else x
+                        val free = findFreeIpInSubnet(good.ip, good.mask, collectUsedIps(cli.net)) ?: continue
+                        fix(bad.dev, bad.header, "ip address $free ${good.mask}")
+                        continue
+                    }
                     "DUPLICATE_IP" -> {
                         val dup = issue.what.substringBefore(' ').trim()
                         val used = collectUsedIps(cli.net)
@@ -141,7 +186,7 @@ object AutoFix {
                     }
                 }
                 val proto = issue.what.substringBefore(':')
-                val ends = Regex("between (.+) (\\S+) and (.+) (\\S+?)(?: is not.*)?$").find(issue.what)?.groupValues ?: continue
+                val ends = Regex("between (.+?) (\\S+) and (.+?) (\\S+)(?: is not.*)?$").find(issue.what)?.groupValues ?: continue
                 val port = if (ends[1] == d.name) ends[2] else ends[4]
                 val router = cli.blocks(d, "router $proto").firstOrNull() ?: continue
                 if (issue.code == "PASSIVE") {
@@ -160,7 +205,11 @@ object AutoFix {
                     val mask = num(a[3])
                     val net = dotted(num(a[2]) and mask)
                     val wild = dotted(mask xor 0xFFFFFFFFL)
-                    val areas = router.second.filter { it.startsWith("network ") && " area " in it }.map { it.substringAfter(" area ") }.distinct()
+                    // A side with no network statements takes the area its neighbor on this link uses
+                    fun areasOf(lines: List<String>) = lines.filter { it.startsWith("network ") && " area " in it }.map { it.substringAfter(" area ") }.distinct()
+                    val peerName = if (ends[1] == d.name) ends[3] else ends[1]
+                    val peer = cli.net.devices.firstOrNull { it.name == peerName }
+                    val areas = areasOf(router.second).ifEmpty { peer?.let { p -> cli.blocks(p, "router $proto").firstOrNull()?.second }?.let { areasOf(it) }.orEmpty() }
                     when (proto) {
                         "ospf" -> if (areas.size == 1) fix(d.name, router.first, "network $net $wild area ${areas[0]}")
                         "eigrp" -> fix(d.name, router.first, "network $net $wild")

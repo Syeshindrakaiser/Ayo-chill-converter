@@ -2612,6 +2612,8 @@ object PingEngine {
                 }
                 for (i in ipIfs) {
                     val ip = i.ip ?: continue
+                    // EtherChannel members inherit the Port-channel IP; that is one address, not a duplicate
+                    if (i.channelGroup != null && ipIfs.any { it !== i && it.ip == ip && it.name.startsWith("Port-channel", ignoreCase = true) }) continue
                     val prev = ips[ip]
                     if (prev != null && !(prev.first == d.name && prev.second == i.name)) {
                         val otherLabel = if (prev.first == d.name) "${d.name} (${prev.second})" else prev.first
@@ -2685,7 +2687,7 @@ object PingEngine {
                                 n.passive(r, p, i) || n.passive(d, p, ifc) -> {
                                     // HSRP/user SVIs between L3 switches are intentionally passive when they already peer via transit links
                                     val alreadyPeers = n.isSvi(i.name) && n.isSvi(ifc.name) &&
-                                        n.adj[p]?.get(r.name)?.any { it.to == d.name } == true
+                                        !n.adj[p]?.get(r.name).isNullOrEmpty() && !n.adj[p]?.get(d.name).isNullOrEmpty()
                                     if (!alreadyPeers) {
                                         add(
                                             "PASSIVE", r.name,
