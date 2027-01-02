@@ -32,7 +32,10 @@ object PkaSave {
         val left = PingEngine.diagnose(net, bestEffort).size
         val ext = doc.fileName.substringAfterLast('.', if (doc.isActivity) "pka" else "pkt")
             .ifBlank { if (doc.isActivity) "pka" else "pkt" }
-        val stem = doc.fileName.substringBeforeLast('.').ifBlank { "topology" } + "_fixed"
+        val stem = doc.fileName.substringBeforeLast('.')
+            // Saving a fixed copy again must not stack "_fixed_fixed"
+            .replace(Regex("(_fixed)+( ?\\(\\d+\\))?$"), "")
+            .ifBlank { "topology" } + "_fixed"
         val ref = OutputStorage(context).writeUniqueFile(
             stem = stem,
             ext = ext,

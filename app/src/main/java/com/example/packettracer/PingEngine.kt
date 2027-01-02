@@ -216,7 +216,9 @@ object PingEngine {
                 PtDeviceCategory.MULTILAYER_SWITCH,
                 PtDeviceCategory.HUB,
                 PtDeviceCategory.ACCESS_POINT,
-                PtDeviceCategory.MODEM -> "Switch"
+                PtDeviceCategory.MODEM,
+                // A cloud only passes traffic through; it never has its own IP
+                PtDeviceCategory.CLOUD -> "Switch"
                 PtDeviceCategory.SERVER,
                 PtDeviceCategory.WLC -> "Server"
                 else -> "Pc"
