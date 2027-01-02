@@ -311,7 +311,10 @@ fun PacketTracerDiagnoseDialog(
                             autoFixBusy = true
                             scope.launch {
                                 val applied = withContext(Dispatchers.Default) {
-                                    AutoFix.apply(currentCli, bestEffort)
+                                    // Addresses from the map come first, then the usual repairs
+                                    val addressed = com.example.packettracer.AddressPlan.apply(doc, currentCli)
+                                    val repaired = AutoFix.apply(currentCli, bestEffort)
+                                    repaired.copy(changes = addressed + repaired.changes)
                                 }
                                 autoFixResult = applied
                                 autoFixSaveResult = if (applied.changes.isNotEmpty() && doc.sourcePath != null) {
