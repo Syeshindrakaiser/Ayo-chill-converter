@@ -16,6 +16,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       - name: Check signing configuration
         id: signing
